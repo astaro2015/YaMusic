@@ -9,6 +9,8 @@
 #include "../Yandex/Catalog/AlbumService.h"
 #include "../Yandex/Catalog/AiService.h"
 #include "../Yandex/Catalog/AiLabelProbe.h"
+#include "../Yandex/Catalog/AiCredits.h"
+#include "../Playback/AiSourcePolicy.h"
 #include "../Yandex/Catalog/ArtistService.h"
 #include "../Yandex/Catalog/CensorService.h"
 #include "../Yandex/Catalog/GenreService.h"
@@ -99,14 +101,18 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
   m_autoDislikeAiTracks =
       settings.value(QStringLiteral("content/autoDislikeAi"), false).toBool();
   m_skipAiTracks = settings.value(QStringLiteral("content/skipAi"), false).toBool();
+  m_aiYandexEnabled = settings.value(QStringLiteral("content/aiYandexEnabled"), true).toBool();
+  m_aiSloplessEnabled = settings.value(QStringLiteral("content/aiSloplessEnabled"), true).toBool();
+  m_aiManualEnabled = settings.value(QStringLiteral("content/aiManualEnabled"), true).toBool();
+  m_aiYandexBlockMask = settings.value(QStringLiteral("content/aiYandexBlockMask"), 0).toInt() & 7;
 
   TrackListModelBase::setTrackFilter([self = QPointer<AppController>(this)](const Track &track) {
-    return !self || !self->m_hideAiTracks || !self->isAiTrack(track);
+    return !self || !self->m_hideAiTracks || !self->isAiBlocked(track);
   });
 
   m_playbackController->setTrackPolicy(
-      [this](const Track &track) { auditAiTrack(track); return !m_skipAiTracks || !isAiTrack(track); },
-      [this]() { return !m_skipAiTracks || m_aiService->ready(); });
+      [this](const Track &track) { auditAiTrack(track); return !m_skipAiTracks || !isAiBlocked(track); },
+      [this]() { return !m_skipAiTracks || !m_aiSloplessEnabled || m_aiService->ready(); });
   connect(m_playbackController, &PlaybackController::trackRejected, this, [this](const Track &track) {
     ++m_aiSkipped;
     auditAiTrack(track);
@@ -129,7 +135,48 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
     recordAiEvent(QStringLiteral("Яндекс: диагностика full-info"), track, summary);
     emit aiStatusChanged();
   });
+  connect(m_trackService, &TrackService::aiCreditsFinished, this, [this](const QString &id, int mark) {
+    const Track current = m_playbackController->currentTrack();
+    if (!m_aiCreditsBusy || !m_aiYandexEnabled || current.isLocal() || current.id != id || !m_auth->isAuthenticated()) return;
+    m_aiCreditsBusy = false;
+    const int previous = officialAiMark(id);
+    m_aiCreditsStatus = AiCredits::description(mark);
+    bool evictedBlocked = false;
+    bool evictedBadge = false;
+    if (mark != AiCredits::Failed) {
+      if (m_aiCreditsMarks.size() >= 2048 && !m_aiCreditsMarks.contains(id)) {
+        auto it = m_aiCreditsMarks.begin();
+        evictedBlocked = Playback::AiSourcePolicy::officialBlocked(it.value(), m_aiYandexBlockMask);
+        evictedBadge = it.value() > 0;
+        m_aiCreditsMarks.erase(it);
+      }
+      m_aiCreditsMarks.insert(id, mark);
+    } else m_aiCreditsMarks.remove(id);
+    recordAiEvent(QStringLiteral("Яндекс: credits"), current, m_aiCreditsStatus);
+    const bool policyChanged = evictedBlocked ||
+        Playback::AiSourcePolicy::officialBlocked(previous, m_aiYandexBlockMask) !=
+        Playback::AiSourcePolicy::officialBlocked(mark, m_aiYandexBlockMask);
+    if (previous != mark || evictedBadge) {
+      ++m_aiRevision;
+      emit aiChanged();
+      auditAiTrack(current);
+    }
+    if (policyChanged && m_hideAiTracks) {
+      TrackListModelBase::refreshTrackFilters();
+      emit queueChanged();
+    }
+    emit aiStatusChanged();
+    if (policyChanged && m_skipAiTracks) refreshAiPolicy();
+  });
   connect(m_auth, &YandexAuth::authenticationChanged, this, [this]() {
+    ++m_aiCreditsEpoch;
+    m_aiCreditsBusy = false;
+    m_trackService->cancelAiCredits();
+    m_aiCreditsMarks.clear();
+    m_aiCreditsStatus.clear();
+    ++m_aiRevision;
+    TrackListModelBase::refreshTrackFilters();
+    emit aiChanged();
     m_accountUid.clear();
     m_aiDislikesPending.clear();
     m_aiDislikesConfirmed.clear();
@@ -138,6 +185,7 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
     m_aiYandexProbeStatus = QStringLiteral("Карточка ещё не проверена");
     m_aiYandexProbeDetails.clear();
     emit aiStatusChanged();
+    scheduleAiCredits();
   });
   connect(m_likesService, &LikesService::dislikeRequestFinished, this,
       [this](const QString &uid, const QString &id, bool disliked, bool success) {
@@ -233,6 +281,11 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
 }
 
 AppController::~AppController() {
+  // Cancel catalogue callbacks before audio shutdown can emit track changes.
+  ++m_aiCreditsEpoch;
+  m_aiYandexEnabled = false;
+  m_aiCreditsBusy = false;
+  m_trackService->cancelAiCredits();
   // QMediaPlayer must release QIODevice sources while both objects are alive.
   m_playbackController->shutdown();
 }
@@ -476,6 +529,11 @@ void AppController::connectStations() {
 void AppController::connectPlayback() {
   connect(m_playbackController, &PlaybackController::currentTrackChanged, this,
           [this]() {
+            ++m_aiCreditsEpoch;
+            m_aiCreditsBusy = false;
+            m_trackService->cancelAiCredits();
+            m_aiCreditsStatus.clear();
+            scheduleAiCredits();
             m_trackService->cancelSimilarTracks();
             m_aiYandexProbeBusy = false;
             m_trackService->cancelAiLabelProbe();
@@ -744,7 +802,7 @@ int AppController::dislikesRevision() const {
 }
 
 bool AppController::isAiArtist(const QString &artistId) const {
-  return m_aiService->isAiArtist(artistId);
+  return enabledAiMatch(m_aiService->artistMatch(artistId)) != 0;
 }
 
 bool AppController::hideAiTracks() const {
@@ -797,16 +855,89 @@ void AppController::setSkipAiTracks(bool enabled) {
   refreshAiPolicy();
 }
 
+int AppController::enabledAiMatch(int match) const {
+  return Playback::AiSourcePolicy::enabledLegacy(match, m_aiSloplessEnabled, m_aiManualEnabled);
+}
+int AppController::officialAiMark(const QString &id) const {
+  if (!m_aiYandexEnabled || !AiLabelProbe::validId(id)) return AiCredits::Failed;
+  return m_aiCreditsMarks.value(id, AiCredits::Failed);
+}
+bool AppController::isLegacyAiTrack(const Track &track) const {
+  if (track.isLocal() || isLocalTrackId(track.id)) return false;
+  if (enabledAiMatch(m_aiService->trackMatch(track.id))) return true;
+  for (const Artist &artist : track.artists)
+    if (enabledAiMatch(m_aiService->artistMatch(artist.id))) return true;
+  return false;
+}
 bool AppController::isAiTrack(const Track &track) const {
   if (track.isLocal() || isLocalTrackId(track.id)) return false;
-  if (isAiTrackId(track.id)) return true;
-  for (const Artist &artist : track.artists) {
-    if (!artist.id.trimmed().isEmpty() && m_aiService->isAiArtist(artist.id)) {
-      return true;
+  return isLegacyAiTrack(track) || Playback::AiSourcePolicy::officialKnown(officialAiMark(track.id));
+}
+bool AppController::isAiBlocked(const Track &track) const {
+  if (track.isLocal() || isLocalTrackId(track.id)) return false;
+  const int mark = officialAiMark(track.id);
+  return isLegacyAiTrack(track) || Playback::AiSourcePolicy::officialBlocked(mark, m_aiYandexBlockMask);
+}
+void AppController::notifyAiSourcesChanged() {
+  ++m_aiRevision;
+  TrackListModelBase::refreshTrackFilters();
+  emit aiChanged();
+  emit queueChanged();
+  emit aiStatusChanged();
+  refreshAiPolicy();
+}
+void AppController::setAiYandexEnabled(bool enabled) {
+  if (m_aiYandexEnabled == enabled) return;
+  m_aiYandexEnabled = enabled;
+  QSettings().setValue(QStringLiteral("content/aiYandexEnabled"), enabled);
+  ++m_aiCreditsEpoch;
+  m_aiCreditsBusy = false;
+  m_trackService->cancelAiCredits();
+  m_aiCreditsMarks.clear();
+  m_aiCreditsStatus.clear();
+  notifyAiSourcesChanged();
+  if (enabled) scheduleAiCredits();
+}
+void AppController::setAiSloplessEnabled(bool enabled) {
+  if (m_aiSloplessEnabled == enabled) return;
+  m_aiSloplessEnabled = enabled;
+  QSettings().setValue(QStringLiteral("content/aiSloplessEnabled"), enabled);
+  notifyAiSourcesChanged();
+}
+void AppController::setAiManualEnabled(bool enabled) {
+  if (m_aiManualEnabled == enabled) return;
+  m_aiManualEnabled = enabled;
+  QSettings().setValue(QStringLiteral("content/aiManualEnabled"), enabled);
+  notifyAiSourcesChanged();
+}
+void AppController::setAiYandexBlockMask(int mask) {
+  mask &= 7;
+  if (m_aiYandexBlockMask == mask) return;
+  m_aiYandexBlockMask = mask;
+  QSettings().setValue(QStringLiteral("content/aiYandexBlockMask"), mask);
+  notifyAiSourcesChanged();
+}
+void AppController::scheduleAiCredits() {
+  const auto epoch = m_aiCreditsEpoch;
+  QTimer::singleShot(0, this, [this, epoch]() {
+    if (epoch != m_aiCreditsEpoch || !m_aiYandexEnabled || m_aiCreditsBusy) return;
+    const Track track = m_playbackController->currentTrack();
+    if (track.isLocal() || !AiLabelProbe::validId(track.id) || !m_auth->isAuthenticated()) return;
+    if (m_aiCreditsMarks.contains(track.id)) {
+      m_aiCreditsStatus = AiCredits::description(m_aiCreditsMarks.value(track.id));
+      emit aiStatusChanged(); return;
     }
-  }
-
-  return false;
+    checkCurrentAiCredits();
+  });
+}
+void AppController::checkCurrentAiCredits() {
+  if (!m_aiYandexEnabled || m_aiCreditsBusy) return;
+  const Track track = m_playbackController->currentTrack();
+  if (track.isLocal() || !AiLabelProbe::validId(track.id) || !m_auth->isAuthenticated()) return;
+  m_aiCreditsBusy = true;
+  m_aiCreditsStatus = QStringLiteral("Яндекс: проверка credits...");
+  emit aiStatusChanged();
+  m_trackService->loadAiCredits(track.id);
 }
 
 bool AppController::currentTrackIsAi() const {
@@ -826,9 +957,13 @@ void AppController::clearAiProbeResult() {
 void AppController::clearAiEvents() {
   m_aiEvents.clear();
   const QString basePath = PortablePaths::root() + QStringLiteral("/YaMusic-ai.jsonl");
-  QFile::remove(basePath);
-  QFile::remove(basePath + QStringLiteral(".1"));
-  m_aiLogStatus = QStringLiteral("Журнал очищен");
+  const auto remove = [](const QString &path) {
+    return !QFile::exists(path) || QFile::remove(path);
+  };
+  const bool first = remove(basePath);
+  const bool second = remove(basePath + QStringLiteral(".1"));
+  m_aiLogStatus = first && second ? QStringLiteral("Журнал очищен")
+      : QStringLiteral("Список событий очищен, не удалось удалить один или оба файла журнала");
   emit aiStatusChanged();
 }
 
@@ -855,22 +990,25 @@ QString AppController::aiContextReason(const QString &trackId, const QString &ar
   const QString trimmedTrackId = trackId.trimmed();
   if (trimmedTrackId.isEmpty() || isLocalTrackId(trimmedTrackId))
     return QStringLiteral("Локальный файл: AI-фильтр не применяется");
-  const int trackMatch = m_aiService->trackMatch(trimmedTrackId);
-  if (trackMatch == 3) return QStringLiteral("Сейчас: Slopless (трек) + ручная отметка трека");
-  if (trackMatch == 2) return QStringLiteral("Сейчас: ручная отметка трека");
-  if (trackMatch == 1) return QStringLiteral("Сейчас: совпадение ID трека в Slopless");
+  const int official = officialAiMark(trimmedTrackId);
+  const int trackMatch = enabledAiMatch(m_aiService->trackMatch(trimmedTrackId));
+  const QString suffix = official > 0 ? QStringLiteral("; ") + AiCredits::description(official) : QString();
+  if (trackMatch == 3) return QStringLiteral("Сейчас: Slopless (трек) + ручная отметка трека") + suffix;
+  if (trackMatch == 2) return QStringLiteral("Сейчас: ручная отметка трека") + suffix;
+  if (trackMatch == 1) return QStringLiteral("Сейчас: совпадение ID трека в Slopless") + suffix;
   const QString trimmedArtistId = artistId.trimmed();
-  const int artistMatch = trimmedArtistId.isEmpty() ? 0 : m_aiService->artistMatch(trimmedArtistId);
-  if (artistMatch == 3) return QStringLiteral("Сейчас: Slopless + ручная отметка основного исполнителя");
-  if (artistMatch == 2) return QStringLiteral("Сейчас: ручная отметка основного исполнителя");
-  if (artistMatch == 1) return QStringLiteral("Сейчас: совпадение ID основного исполнителя в Slopless");
-  if (!m_aiService->ready()) return QStringLiteral("Сейчас: база AI недоступна");
+  const int artistMatch = trimmedArtistId.isEmpty() ? 0 : enabledAiMatch(m_aiService->artistMatch(trimmedArtistId));
+  if (artistMatch == 3) return QStringLiteral("Сейчас: Slopless + ручная отметка основного исполнителя") + suffix;
+  if (artistMatch == 2) return QStringLiteral("Сейчас: ручная отметка основного исполнителя") + suffix;
+  if (artistMatch == 1) return QStringLiteral("Сейчас: совпадение ID основного исполнителя в Slopless") + suffix;
+  if (official > 0) return QStringLiteral("Сейчас: ") + AiCredits::description(official);
+  if (m_aiSloplessEnabled && !m_aiService->ready()) return QStringLiteral("Сейчас: база AI недоступна");
   if (trimmedArtistId.isEmpty()) return QStringLiteral("Сейчас: отсутствует ID основного исполнителя");
   return QStringLiteral("Сейчас: совпадений нет (не доказательство отсутствия ИИ)");
 }
 
 bool AppController::isAiTrackId(const QString &id) const {
-  return m_aiService->trackMatch(id) != 0;
+  return enabledAiMatch(m_aiService->trackMatch(id)) != 0 || Playback::AiSourcePolicy::officialKnown(officialAiMark(id));
 }
 
 bool AppController::isManualAiEntry(const QString &id, bool artist) const {
@@ -892,7 +1030,7 @@ void AppController::setManualAiEntry(const QString &id, bool artist, bool blocke
     emit statusChanged(m_aiService->status());
     return;
   }
-  if (!blocked || !affectsCurrent || m_skipAiTracks ||
+  if (!blocked || !m_aiManualEnabled || !affectsCurrent || m_skipAiTracks ||
       m_playbackController->currentTrack().id != current.id) return;
   // The explicit menu command skips the current matching track once, even
   // if automatic skipping is off. Do not start playback from paused/stopped.
@@ -908,7 +1046,7 @@ void AppController::setManualAiEntry(const QString &id, bool artist, bool blocke
 }
 
 void AppController::autoDislikeTrack(const Track &track) {
-  if (!m_autoDislikeAiTracks || !isAiTrack(track) || !m_auth->isAuthenticated() || m_accountUid.isEmpty() ||
+  if (!m_autoDislikeAiTracks || !isLegacyAiTrack(track) || !m_auth->isAuthenticated() || m_accountUid.isEmpty() ||
       track.id.isEmpty() || m_likesService->isDisliked(track.id) ||
       m_aiDislikesConfirmed.contains(track.id) || m_aiDislikesPending.contains(track.id)) return;
   if (m_aiDislikesPending.size() >= 256) {
@@ -941,20 +1079,25 @@ void AppController::refreshAiPolicy() {
 }
 
 QString AppController::aiReason(const Track &track) const {
-  const int trackMatch = m_aiService->trackMatch(track.id);
-  if (trackMatch == 3) return QStringLiteral("Slopless (трек) + ручная отметка трека");
-  if (trackMatch == 2) return QStringLiteral("Ручная отметка трека");
-  if (trackMatch == 1) return QStringLiteral("Совпадение ID трека в Slopless");
+  if (track.isLocal() || isLocalTrackId(track.id)) return QStringLiteral("Локальный файл: AI-фильтр не применяется");
+  if (track.id.isEmpty()) return QStringLiteral("Трек не выбран");
+  const int official = officialAiMark(track.id);
+  const QString suffix = official > 0 ? QStringLiteral("; ") + AiCredits::description(official) : QString();
+  const int trackMatch = enabledAiMatch(m_aiService->trackMatch(track.id));
+  if (trackMatch == 3) return QStringLiteral("Slopless (трек) + ручная отметка трека") + suffix;
+  if (trackMatch == 2) return QStringLiteral("Ручная отметка трека") + suffix;
+  if (trackMatch == 1) return QStringLiteral("Совпадение ID трека в Slopless") + suffix;
   int match = 0;
   bool missing = track.artists.isEmpty();
   for (const Artist &artist : track.artists) {
-    match |= m_aiService->artistMatch(artist.id);
+    match |= enabledAiMatch(m_aiService->artistMatch(artist.id));
     if (artist.id.trimmed().isEmpty()) missing = true;
   }
-  if (match == 3) return QStringLiteral("Slopless + ручная блокировка");
-  if (match == 2) return QStringLiteral("Ручная блокировка");
-  if (match == 1) return QStringLiteral("Совпадение ID в Slopless");
-  if (!m_aiService->ready()) return QStringLiteral("Неизвестно: база недоступна");
+  if (match == 3) return QStringLiteral("Slopless + ручная блокировка") + suffix;
+  if (match == 2) return QStringLiteral("Ручная блокировка") + suffix;
+  if (match == 1) return QStringLiteral("Совпадение ID в Slopless") + suffix;
+  if (official > 0) return AiCredits::description(official);
+  if (m_aiSloplessEnabled && !m_aiService->ready()) return QStringLiteral("Неизвестно: база недоступна");
   if (missing) return QStringLiteral("Неизвестно: отсутствуют ID исполнителей");
   return QStringLiteral("Совпадений нет (не доказательство отсутствия ИИ)");
 }
@@ -1089,7 +1232,7 @@ QVariantMap AppController::queueTrackData(int index) const {
   const Track track =
       m_queueService->trackAt(index);
 
-  if (track.id.isEmpty() || (m_hideAiTracks && isAiTrack(track))) {
+  if (track.id.isEmpty() || (m_hideAiTracks && isAiBlocked(track))) {
     return result;
   }
 

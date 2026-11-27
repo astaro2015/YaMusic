@@ -1,4 +1,5 @@
 #include "../src/Playback/AiPlaybackPolicy.h"
+#include "../src/Playback/AiSourcePolicy.h"
 #include <cstdlib>
 #include <iostream>
 #include <vector>
@@ -46,5 +47,16 @@ int main() {
       }
     }
   }
+  for (int mark=-1; mark<=16; ++mark)
+    check(Playback::AiSourcePolicy::officialKnown(mark) == (mark == 1 || mark == 2 || mark == 4), "known badge category");
+  for (int mask=0; mask<8; ++mask) {
+    for (int mark=-1; mark<=16; ++mark) {
+      const bool expected = (mark == 1 || mark == 2 || mark == 4) && (mask & mark);
+      check(Playback::AiSourcePolicy::officialBlocked(mark, mask) == expected, "official category exact whitelist");
+    }
+  }
+  for (int match=0; match<4; ++match) for (bool slopless : {false,true}) for (bool manual : {false,true})
+    check(Playback::AiSourcePolicy::enabledLegacy(match, slopless, manual) ==
+      ((slopless && (match & 1) ? 1 : 0) | (manual && (match & 2) ? 2 : 0)), "independent source bits");
   std::cout << checks << " AI queue policy scenarios PASS\n";
 }

@@ -1,5 +1,6 @@
 #include "TrackService.h"
 #include "AiLabelProbe.h"
+#include "AiCredits.h"
 #include "../BoundedReply.h"
 #include "../ReplySlot.h"
 #include "StreamQuality.h"
@@ -569,6 +570,28 @@ void TrackService::reportPlayback(
 }
 
 void TrackService::cancelSimilarTracks() { ReplySlot::cancel(m_similarReply); }
+
+void TrackService::cancelAiCredits() { ReplySlot::cancel(m_aiCreditsReply); }
+
+void TrackService::loadAiCredits(const QString &trackId) {
+  cancelAiCredits();
+  if (!AiLabelProbe::validId(trackId) || !ensureAuthenticated()) {
+    emit aiCreditsFinished(trackId, AiCredits::Failed); return;
+  }
+  auto *reply = m_yandexClient->getAiCredits(trackId);
+  if (!reply) { emit aiCreditsFinished(trackId, AiCredits::Failed); return; }
+  m_aiCreditsReply = reply;
+  const auto finish = [this, reply, trackId]() {
+    if (m_aiCreditsReply != reply) { reply->deleteLater(); return; }
+    m_aiCreditsReply.clear();
+    const auto body = boundedSuccessfulBody(reply);
+    const int mark = body ? AiCredits::parse(*body) : AiCredits::Failed;
+    reply->deleteLater();
+    emit aiCreditsFinished(trackId, mark);
+  };
+  connect(reply, &QNetworkReply::finished, this, finish);
+  if (reply->isFinished()) finish();
+}
 
 void TrackService::cancelAiLabelProbe() { ReplySlot::cancel(m_aiLabelReply); }
 

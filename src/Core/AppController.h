@@ -153,6 +153,11 @@ class AppController : public QObject {
   // Счётчики изменений списков ИИ-артистов и нецензурных треков: состояния
   // не лежат в моделях, поэтому QML пересчитывает привязки бейджей по ним.
   Q_PROPERTY(int aiRevision READ aiRevision NOTIFY aiChanged)
+  Q_PROPERTY(bool aiYandexEnabled READ aiYandexEnabled WRITE setAiYandexEnabled NOTIFY aiChanged)
+  Q_PROPERTY(bool aiSloplessEnabled READ aiSloplessEnabled WRITE setAiSloplessEnabled NOTIFY aiChanged)
+  Q_PROPERTY(bool aiManualEnabled READ aiManualEnabled WRITE setAiManualEnabled NOTIFY aiChanged)
+  Q_PROPERTY(int aiYandexBlockMask READ aiYandexBlockMask WRITE setAiYandexBlockMask NOTIFY aiChanged)
+  Q_PROPERTY(QString aiCreditsStatus READ aiCreditsStatus NOTIFY aiStatusChanged)
   Q_PROPERTY(QString aiYandexProbeStatus READ aiYandexProbeStatus NOTIFY aiStatusChanged)
   Q_PROPERTY(QString aiYandexProbeDetails READ aiYandexProbeDetails NOTIFY aiStatusChanged)
   Q_PROPERTY(bool aiYandexProbeBusy READ aiYandexProbeBusy NOTIFY aiStatusChanged)
@@ -347,6 +352,16 @@ public:
 
   // Бейджи контента: ИИ-артист и наличие нецензурной версии.
   int aiRevision() const;
+  bool aiYandexEnabled() const { return m_aiYandexEnabled; }
+  bool aiSloplessEnabled() const { return m_aiSloplessEnabled; }
+  bool aiManualEnabled() const { return m_aiManualEnabled; }
+  int aiYandexBlockMask() const { return m_aiYandexBlockMask; }
+  QString aiCreditsStatus() const { return m_aiCreditsStatus; }
+  void setAiYandexEnabled(bool enabled);
+  void setAiSloplessEnabled(bool enabled);
+  void setAiManualEnabled(bool enabled);
+  void setAiYandexBlockMask(int mask);
+  Q_INVOKABLE void checkCurrentAiCredits();
   QString aiDatabaseStatus() const;
   QString aiFilterStats() const;
   QVariantList aiEvents() const { return m_aiEvents; }
@@ -492,6 +507,12 @@ private:
 
   // Трек относится к ИИ, если хотя бы один его исполнитель есть в базе.
   bool isAiTrack(const Track &track) const;
+  bool isAiBlocked(const Track &track) const;
+  bool isLegacyAiTrack(const Track &track) const;
+  int enabledAiMatch(int match) const;
+  int officialAiMark(const QString &id) const;
+  void notifyAiSourcesChanged();
+  void scheduleAiCredits();
   // Автодизлайк/пропуск для текущего трека (если включены).
   void handleAiTrackPolicy();
   void autoDislikeTrack(const Track &track);
@@ -553,6 +574,14 @@ private:
   bool m_hideAiTracks = false;
   bool m_autoDislikeAiTracks = false;
   bool m_skipAiTracks = false;
+  bool m_aiYandexEnabled = true;
+  bool m_aiSloplessEnabled = true;
+  bool m_aiManualEnabled = true;
+  int m_aiYandexBlockMask = 0;
+  QHash<QString, int> m_aiCreditsMarks;
+  QString m_aiCreditsStatus;
+  bool m_aiCreditsBusy = false;
+  quint64 m_aiCreditsEpoch = 0;
   QHash<QString, Track> m_aiDislikesPending;
   QHash<QString, QString> m_aiChecked;
   QSet<QString> m_aiDetected;

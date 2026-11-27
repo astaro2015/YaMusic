@@ -111,7 +111,7 @@ class UiAudit(unittest.TestCase):
         self.assertIn('m_aiYandexProbeDetails = summary', controller)
         self.assertIn('QNetworkRequest::ManualRedirectPolicy', client)
         self.assertIn('AiLabelProbe::maxBytes, 10000', client)
-        policy = controller.split('bool AppController::isAiTrack(const Track &track) const {', 1)[1].split('bool AppController::currentTrackIsAi()', 1)[0]
+        policy = controller.split('bool AppController::isAiTrack(const Track &track) const {', 1)[1].split('void AppController::notifyAiSourcesChanged()', 1)[0]
         self.assertNotIn('AiLabelProbe', policy)
         self.assertNotIn('m_aiYandexProbe', policy)
 
@@ -137,6 +137,8 @@ class UiAudit(unittest.TestCase):
 
     def test_ai_settings_quick_actions(self):
         settings = read('qml/Pages/SettingsPage.qml')
+        self.assertIn('AiCurrentTrackActions {', settings)
+        settings += read('qml/Components/AiCurrentTrackActions.qml')
         controller_h = read('src/Core/AppController.h')
         controller_cpp = read('src/Core/AppController.cpp')
         self.assertIn('text: qsTr("Отметить текущий трек")', settings)

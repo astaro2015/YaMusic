@@ -2,6 +2,7 @@
 #include "ReplySlot.h"
 #include "BoundedReply.h"
 #include "Catalog/AiLabelProbe.h"
+#include "Catalog/AiCredits.h"
 
 #include "AccountParser.h"
 #include "Catalog/SearchParser.h"
@@ -71,6 +72,15 @@ QNetworkRequest YandexClient::createRequest(
 QNetworkReply *YandexClient::get(
     const QString &path) {
   return boundedReply(m_networkManager.get(createRequest(path)));
+}
+
+QNetworkReply *YandexClient::getAiCredits(const QString &trackId) {
+  if (!hasToken() || !AiLabelProbe::validId(trackId)) return nullptr;
+  auto request = createRequest(QStringLiteral("/tracks/") + trackId + QStringLiteral("/credits"));
+  request.setRawHeader("Accept-Language", "ru");
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+  request.setTransferTimeout(8000);
+  return boundedReply(m_networkManager.get(request), AiCredits::maxBytes, 10000);
 }
 
 QNetworkReply *YandexClient::getAiLabelProbe(const QString &trackId) {

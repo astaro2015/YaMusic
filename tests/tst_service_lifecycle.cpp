@@ -7,12 +7,14 @@
 #include "../src/Yandex/Catalog/ArtistService.h"
 #include "../src/Yandex/Catalog/TrackService.h"
 #include "../src/Yandex/Catalog/AiLabelProbe.h"
+#include "../src/Yandex/Catalog/AiCredits.h"
 #include "../src/Yandex/BoundedReply.h"
 #include "../src/Yandex/Catalog/StationService.h"
 #include "../src/Yandex/Personal/PlaylistService.h"
 #include "../src/Yandex/Personal/MyWaveModel.h"
 #include "../src/Yandex/Parsers.h"
 #include <QJsonObject>
+#include <QJsonDocument>
 #include <QJsonArray>
 #include <QSettings>
 #include <QDir>
@@ -74,6 +76,11 @@ public:
   }
   QNetworkReply *get(const QString &path) override {
     return new FakeReply(path, response(path), this);
+  }
+  QNetworkReply *getAiCredits(const QString &id) override {
+    if (!AiLabelProbe::validId(id)) return nullptr;
+    const auto path = QStringLiteral("/tracks/") + id + QStringLiteral("/credits");
+    return boundedReply(new FakeReply(path, response(path), this), AiCredits::maxBytes, 10000);
   }
   QNetworkReply *getAiLabelProbe(const QString &id) override {
     if (!AiLabelProbe::validId(id)) return nullptr;
@@ -288,6 +295,50 @@ private slots:
     service.loadAiLabelProbe("3");
     QTRY_COMPARE(received.last(), QString("3"));
     QCOMPARE(valid.last(), false);
+  }
+  void aiCreditsStrictCategories() {
+    auto body = [](const QString &value) {
+      return QJsonDocument(QJsonObject{{"result", QJsonObject{{"credits", QJsonArray{
+          QJsonObject{{"title", QStringLiteral("Использование ИИ")}, {"value", value}}}}}}}).toJson();
+    };
+    QCOMPARE(AiCredits::parse(body(QStringLiteral("Трек полностью создан с использованием ИИ"))), AiCredits::Full);
+    QCOMPARE(AiCredits::parse(body(QStringLiteral("Трек частично создан с использованием ИИ"))), AiCredits::Partial);
+    QCOMPARE(AiCredits::parse(body(QStringLiteral("Возможно, трек создан с использованием ИИ"))), AiCredits::Possible);
+    QCOMPARE(AiCredits::parse(body(QStringLiteral("Трек НЕ полностью создан с использованием ИИ"))), AiCredits::Unknown);
+    QCOMPARE(AiCredits::parse(body(QStringLiteral("Новая неизвестная метка"))), AiCredits::Unknown);
+    QCOMPARE(AiCredits::parse(R"({"result":{"credits":[]}})"), AiCredits::Unlabelled);
+    QCOMPARE(AiCredits::parse(R"({"result":{"credits":[{"title":"other","value":"AI"}]}})"), AiCredits::Unlabelled);
+    QCOMPARE(AiCredits::parse(R"({"result":{"credits":[{"title":"AI use","value":true}]}})"), AiCredits::Unknown);
+    QCOMPARE(AiCredits::parse(R"({"result":{"credits":[{"title":"AI use","value":"x"},{"title":"AI use","value":"y"}]}})"), AiCredits::Unknown);
+    QCOMPARE(AiCredits::parse(R"({"error":{},"result":{"credits":[]}})"), AiCredits::Failed);
+    QCOMPARE(AiCredits::parse(R"({"result":{"credits":{}}})"), AiCredits::Failed);
+    QCOMPARE(AiCredits::parse("{}"), AiCredits::Failed);
+    QCOMPARE(AiCredits::parse(QByteArray(AiCredits::maxBytes + 1, 'x')), AiCredits::Failed);
+  }
+  void aiCreditsCancelsAndRejectsLocalRequests() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestTrackService service(&auth);
+    QStringList requests, received;
+    QList<int> marks;
+    service.client->response = [&](const QString &path) -> Response {
+      requests.append(path);
+      if (path.contains("/3/")) return {QByteArray(AiCredits::maxBytes + 1, 'x'), 0};
+      return {R"({"result":{"credits":[]}})", path.contains("/1/") ? 100 : 0};
+    };
+    connect(&service, &TrackService::aiCreditsFinished, this,
+        [&](const QString &id, int mark) { received.append(id); marks.append(mark); });
+    service.loadAiCredits("1");
+    service.loadAiCredits("2");
+    QTRY_COMPARE(received, QStringList({"2"}));
+    QCOMPARE(marks.last(), int(AiCredits::Unlabelled));
+    QTest::qWait(150);
+    QCOMPARE(received, QStringList({"2"}));
+    service.loadAiCredits("local:1");
+    QCOMPARE(marks.last(), int(AiCredits::Failed));
+    QCOMPARE(requests, QStringList({"/tracks/1/credits", "/tracks/2/credits"}));
+    service.loadAiCredits("3");
+    QTRY_COMPARE(received.last(), QString("3"));
+    QCOMPARE(marks.last(), int(AiCredits::Failed));
   }
   void waveHistoryAndDuplicates() {
     MyWaveModel model;

@@ -48,6 +48,8 @@ public:
   // Diagnostic metadata only; independent from playback and download requests.
   void loadAiLabelProbe(const QString &trackId);
   void cancelAiLabelProbe();
+  void loadAiCredits(const QString &trackId);
+  void cancelAiCredits();
 
   // Отправляет факт прослушивания трека на сервер
   // (POST /play-audio), чтобы трек попал в «Недавно
@@ -66,6 +68,7 @@ signals:
   void supplementReceived(const TrackSupplementary &supplement);
 
   void similarTracksReceived(const QString &trackId, const QList<Track> &tracks);
+  void aiCreditsFinished(const QString &trackId, int mark);
   void aiLabelProbeFinished(const QString &trackId, bool valid, const QString &summary);
 
   void errorOccurred(const QString &message);
@@ -134,4 +137,5 @@ private:
   QNetworkAccessManager *m_publicNetwork = nullptr;
   QPointer<QNetworkReply> m_similarReply;
   QPointer<QNetworkReply> m_aiLabelReply;
+  QPointer<QNetworkReply> m_aiCreditsReply;
 };

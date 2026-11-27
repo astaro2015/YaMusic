@@ -1,0 +1,10 @@
+YaMusic 1.0.7
+
+Executed in Linux container:
+PYTHONDONTWRITEBYTECODE=1 python -m pytest -q -p no:cacheprovider tests/test_*.py
+34 passed in 4.23s
+g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie tests/tst_ai_playback_policy.cpp -o /tmp/ya107_policy
+41141 AI queue policy scenarios PASS
+
+Not executed: Qt C++/QML, Windows CTest, live API, real DAC, visual acceptance. Qt6Core pkg-config and qmake6 unavailable.
+User log 1.0.6: 44/45 CTest PASS; modern_buttons_runtime FAIL; individual FAIL! lines missing.

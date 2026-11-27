@@ -96,7 +96,12 @@ ModernMenu {
         width: 350
         enabled: root.onlineTrack && root.hasController
         ModernMenuItem {
-            text: root.hasController ? root.controller.aiContextReason(root.trackId, root.artistId) : qsTr("Сейчас: источник не определён")
+            objectName: "aiSource"
+            text: {
+                if (!root.hasController) return qsTr("Сейчас: источник не определён")
+                root.controller.aiRevision
+                return root.controller.aiContextReason(root.trackId, root.artistId)
+            }
             enabled: false
         }
         TrackMenuSeparator {}
@@ -106,6 +111,7 @@ ModernMenu {
                 root.controller.aiRevision
                 return root.controller.isManualAiEntry(root.trackId, false)
             }
+            objectName: "aiTrackAction"
             text: marked ? qsTr("Снять ручную отметку трека") : qsTr("Заблокировать трек")
             enabled: root.onlineTrack && root.hasController && /^[1-9][0-9]{0,19}$/.test(root.trackId)
             onTriggered: root.controller.setManualAiEntry(root.trackId, false, !marked)
@@ -116,6 +122,7 @@ ModernMenu {
                 root.controller.aiRevision
                 return root.controller.isManualAiEntry(root.artistId, true)
             }
+            objectName: "aiArtistAction"
             text: marked ? qsTr("Снять отметку основного исполнителя") : qsTr("Заблокировать основного исполнителя")
             enabled: root.onlineTrack && root.hasController && /^[1-9][0-9]{0,19}$/.test(root.artistId)
             onTriggered: root.controller.setManualAiEntry(root.artistId, true, !marked)

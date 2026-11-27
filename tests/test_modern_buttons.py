@@ -71,7 +71,7 @@ class ButtonStyle(unittest.TestCase):
                       'AppTheme.textPrimary', 'AppTheme.textSecondary',
                       'control.checked', 'control.visualFocus', 'Text.Wrap', 'Qt.StrongFocus']:
             self.assertIn(token, code)
-        self.assertEqual(read('qml/Pages/SettingsPage.qml').count('ModernCheckBox {'), 11)
+        self.assertEqual(read('qml/Pages/SettingsPage.qml').count('ModernCheckBox {'), 15)
         self.assertIn('Components/ModernCheckBox.qml', read('CMakeLists.txt'))
         self.assertIn('ModernCheckBox 1.0 ModernCheckBox.qml', read('CMakeLists.txt'))
 

@@ -575,58 +575,75 @@ Item {
                     color: AppTheme.borderSubtle
                 }
 
-                Text {
+                AiCurrentTrackActions {
                     width: parent.width
-                    color: AppTheme.textPrimary
-                    font.weight: Font.DemiBold
-                    text: qsTr("Текущий онлайн-трек")
-                }
-                Text {
-                    width: parent.width
-                    color: AppTheme.textSecondary
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    text: root.controller && root.controller.currentTrackId.length > 0
-                        ? root.controller.currentTrackTitle + " / " + root.controller.currentTrackArtist
-                        : qsTr("Трек не выбран")
-                }
-                Text {
-                    width: parent.width
-                    color: AppTheme.textSecondary
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    text: root.controller ? root.controller.currentAiReason() : ""
-                }
-                Flow {
-                    width: parent.width
-                    spacing: 8
-                    ModernButton {
-                        text: qsTr("Отметить текущий трек")
-                        enabled: !!root.controller && !root.controller.currentTrackLocal && /^[1-9][0-9]{0,19}$/.test(root.controller.currentTrackId) && !root.controller.isManualAiEntry(root.controller.currentTrackId, false)
-                        onClicked: if (enabled) root.controller.setManualAiEntry(root.controller.currentTrackId, false, true)
-                    }
-                    ModernButton {
-                        text: qsTr("Снять отметку трека")
-                        enabled: !!root.controller && !root.controller.currentTrackLocal && /^[1-9][0-9]{0,19}$/.test(root.controller.currentTrackId) && root.controller.isManualAiEntry(root.controller.currentTrackId, false)
-                        onClicked: if (enabled) root.controller.setManualAiEntry(root.controller.currentTrackId, false, false)
-                    }
-                    ModernButton {
-                        text: qsTr("Отметить основного исполнителя")
-                        enabled: !!root.controller && !root.controller.currentTrackLocal && /^[1-9][0-9]{0,19}$/.test(root.controller.currentTrackArtistId) && !root.controller.isManualAiEntry(root.controller.currentTrackArtistId, true)
-                        onClicked: if (enabled) root.controller.setManualAiEntry(root.controller.currentTrackArtistId, true, true)
-                    }
-                    ModernButton {
-                        text: qsTr("Снять отметку исполнителя")
-                        enabled: !!root.controller && !root.controller.currentTrackLocal && /^[1-9][0-9]{0,19}$/.test(root.controller.currentTrackArtistId) && root.controller.isManualAiEntry(root.controller.currentTrackArtistId, true)
-                        onClicked: if (enabled) root.controller.setManualAiEntry(root.controller.currentTrackArtistId, true, false)
-                    }
+                    controller: root.controller
                 }
 
                 Text {
                     width: parent.width
                     color: AppTheme.textPrimary
                     font.weight: Font.DemiBold
-                    text: qsTr("Маркировка Яндекса: диагностика")
+                    text: qsTr("Источники AI и категории блокировки")
+                }
+                ModernCheckBox {
+                    width: parent.width
+                    text: qsTr("Slopless: ID исполнителей и треков")
+                    enabled: !!root.controller
+                    checked: enabled && root.controller.aiSloplessEnabled
+                    onClicked: if (enabled) root.controller.aiSloplessEnabled = checked
+                }
+                ModernCheckBox {
+                    width: parent.width
+                    text: qsTr("Ручные списки")
+                    enabled: !!root.controller
+                    checked: enabled && root.controller.aiManualEnabled
+                    onClicked: if (enabled) root.controller.aiManualEnabled = checked
+                }
+                ModernCheckBox {
+                    width: parent.width
+                    text: qsTr("Маркировка Яндекса (credits)")
+                    enabled: !!root.controller
+                    checked: enabled && root.controller.aiYandexEnabled
+                    onClicked: if (enabled) root.controller.aiYandexEnabled = checked
+                }
+                Text {
+                    width: parent.width
+                    color: AppTheme.textSecondary
+                    wrapMode: Text.Wrap
+                    text: qsTr("Яндекс проверяется после выбора онлайн-трека. Категории ниже разрешают скрытие и пропуск при включённых общих настройках. Автодизлайк только по метке Яндекса пока отключён. Неизвестные формулировки не блокируются.")
+                }
+                Repeater {
+                    model: [qsTr("Полностью создан с ИИ"), qsTr("Частично создан с ИИ"), qsTr("Возможно создан с ИИ")]
+                    delegate: ModernCheckBox {
+                        required property int index
+                        required property string modelData
+                        width: parent.width
+                        text: modelData
+                        enabled: !!root.controller && root.controller.aiYandexEnabled
+                        checked: enabled && !!(root.controller.aiYandexBlockMask & (1 << index))
+                        onClicked: if (enabled) root.controller.aiYandexBlockMask = checked
+                            ? (root.controller.aiYandexBlockMask | (1 << index))
+                            : (root.controller.aiYandexBlockMask & ~(1 << index))
+                    }
+                }
+                Text {
+                    width: parent.width
+                    color: AppTheme.textSecondary
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: root.controller ? root.controller.aiCreditsStatus : ""
+                }
+                ModernButton {
+                    text: qsTr("Повторить проверку credits")
+                    enabled: !!root.controller && root.controller.aiYandexEnabled && !root.controller.currentTrackLocal && /^[1-9][0-9]{0,19}$/.test(root.controller.currentTrackId)
+                    onClicked: if (enabled) root.controller.checkCurrentAiCredits()
+                }
+                Text {
+                    width: parent.width
+                    color: AppTheme.textPrimary
+                    font.weight: Font.DemiBold
+                    text: qsTr("Маркировка Яндекса: диагностика full-info")
                 }
                 Text {
                     width: parent.width
