@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
+#include <algorithm>
 
 AlbumService::AlbumService(YandexAuth *auth, QObject *parent) : YandexServiceBase(auth, parent) {}
 
@@ -84,6 +85,7 @@ void AlbumService::loadAlbum(const QString &id) {
     albumDetails.description = albumObject.value("description").toString();
     albumDetails.trackCount = albumObject.value("trackCount").toInt();
     albumDetails.type = albumObject.value("type").toString().trimmed();
+    if (albumObject.value("metaType").toString() == "podcast") albumDetails.type = QStringLiteral("podcast");
 
     // У книг и части подкастов звука в Music API нет: он отдаётся во внешнем
     // сервисе, а API кладёт кнопку-переход в actionButton.
@@ -103,6 +105,13 @@ void AlbumService::loadAlbum(const QString &id) {
     if (albumDetails.tracks.isEmpty()) {
       const QList<Track> tracks = parseTrackArray(albumObject.value("tracks").toArray());
       albumDetails.tracks = tracks;
+    }
+
+    if (albumDetails.type == "podcast") {
+      std::stable_sort(albumDetails.tracks.begin(), albumDetails.tracks.end(), [](const Track &a, const Track &b) {
+        if (a.publicationDate.isValid() != b.publicationDate.isValid()) return a.publicationDate.isValid();
+        return a.publicationDate.isValid() && a.publicationDate > b.publicationDate;
+      });
     }
 
     if (albumDetails.trackCount <= 0)

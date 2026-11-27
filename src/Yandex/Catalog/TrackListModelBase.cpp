@@ -65,6 +65,14 @@ int TrackListModelBase::count() const {
   return m_tracks.size();
 }
 
+int TrackListModelBase::indexOfTrack(const QString &trackId) const {
+  if (trackId.isEmpty()) return -1;
+  for (int i = 0; i < m_tracks.size(); ++i) {
+    if (m_tracks.at(i).id == trackId) return i;
+  }
+  return -1;
+}
+
 int TrackListModelBase::sourceIndex(int index) const {
   if (index < 0 || index >= m_tracks.size()) return -1;
 

@@ -2,6 +2,7 @@
 #include "../src/Yandex/BoundedReply.h"
 #include "../src/Yandex/MemoryCache.h"
 #include "../src/Yandex/Catalog/SearchParser.h"
+#include "../src/Yandex/Personal/PodcastCatalogParser.h"
 #include <QHostAddress>
 #include <QNetworkProxy>
 #include <QNetworkRequest>
@@ -110,6 +111,25 @@ public:
 class CatalogTest : public QObject {
   Q_OBJECT
 private slots:
+  void podcastCatalogParser() {
+    using namespace PodcastCatalogParser;
+    const auto list = QJsonDocument::fromJson(R"([1,"2",1,"01",-5,0,"../tracks/1",1.5,null,9007199254740993])").array();
+    const QStringList expected{QStringLiteral("1"), QStringLiteral("2"), QStringLiteral("9007199254740993")};
+    QCOMPARE(ids(list), expected);
+    const auto response = QJsonDocument::fromJson(R"([{"id":2,"title":"Second","trackCount":24},{"id":1,"title":"First"},{"id":2,"title":"duplicate"},{"id":3,"title":"Other"},{"id":4,"title":"Book","type":"audiobook"},{"id":5,"title":"Book","metaType":"audiobook"},{"id":6,"title":""}])").array();
+    const auto ordered = cards(response, QStringList{"1","2","4","5","6"});
+    QCOMPARE(ordered.size(), 2);
+    QCOMPARE(ordered.first().toMap().value("id").toString(), QStringLiteral("1"));
+    QCOMPARE(ordered.last().toMap().value("trackCount").toInt(), 24);
+    QCOMPARE(cards(response).size(), 3);
+    QVERIFY(hasNext(0,20,45,20,20)); QVERIFY(hasNext(1,20,45,20,20));
+    QVERIFY(!hasNext(2,20,45,5,5)); QVERIFY(!hasNext(1,20,100,20,0));
+    QVERIFY(!hasNext(0,-1,-1,0,0)); QVERIFY(hasNext(0,-1,-1,5,5));
+    QVERIFY(!hasNext(999,20,50000,20,20));
+    const auto episode = parseTrack(QJsonDocument::fromJson(R"({"id":12,"title":"Episode","durationMs":123000,"pubDate":"2025-11-10T12:15:00Z"})").object());
+    QVERIFY(episode.publicationDate.isValid()); QCOMPARE(episode.publicationDate.date(), QDate(2025,11,10));
+    QCOMPARE(episode.durationMs,123000);
+  }
   void deadlineBeforeTimerDelivery() {
     ManualReply late;
     boundedReply(&late,1024,10);

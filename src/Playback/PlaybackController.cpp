@@ -578,8 +578,9 @@ void PlaybackController::playTrack(const Track &track) {
     }
     m_currentCodec = file.suffix().toLower();
     updateAudioInfo(track.localPath);
-    // Explicit local MP3 is not a lossless network fallback. No AI or API lookup.
-    m_playerService->playUrl(QUrl::fromLocalFile(track.localPath).toString());
+    // A CUE segment must never silently become whole-file playback.
+    if(track.cueStartFrame>=0){m_audioBytes=-1;emit streamQualityInfoChanged();m_playerService->playLocalCue(track.localPath,track.cueStartFrame,track.cueEndFrame);}
+    else m_playerService->playUrl(QUrl::fromLocalFile(track.localPath).toString());
     return;
   }
 

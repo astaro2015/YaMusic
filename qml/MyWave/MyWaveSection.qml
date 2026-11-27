@@ -27,28 +27,24 @@ Item {
     readonly property int horizontalMargin: root.compactMode ? 12 : 20
     readonly property int verticalMargin: root.compactMode ? 12 : 20
     readonly property int contentSpacing: root.compactMode ? 10 : 14
-    readonly property int headerHeight: root.compactMode ? 28 : 38
+    readonly property int headerHeight: 44
     readonly property int trackHeight: root.compactMode ? 58 : 68
     readonly property int trackSpacing: 6
 
+    property alias followPlayback: trackList.followPlayback
+    readonly property int playingIndex: trackList.playingIndex
     readonly property int maxVisibleTracks: root.compactMode ? 5 : 10
+    readonly property int listHeight: Math.max(0, Math.min(
+        root.trackCount * (root.trackHeight + root.trackSpacing) - root.trackSpacing,
+        root.height - 2 * root.verticalMargin - root.headerHeight - 3 - 2 * root.contentSpacing))
+    implicitHeight: root.hasTracks || root.showStartQueue
+        ? 2 * root.verticalMargin + root.headerHeight + 3 + 2 * root.contentSpacing +
+          (root.hasTracks ? Math.min(root.trackCount, root.maxVisibleTracks) *
+           (root.trackHeight + root.trackSpacing) - root.trackSpacing : 72)
+        : 0
+    clip: true
 
-    readonly property int visibleTrackCount:
-        Math.min(root.trackCount, root.maxVisibleTracks)
-
-    readonly property int listHeight:
-        root.visibleTrackCount > 0
-            ? root.visibleTrackCount * root.trackHeight +
-              Math.max(0, root.visibleTrackCount - 1) * root.trackSpacing
-            : 0
-
-    readonly property int contentHeight:
-        root.hasTracks
-            ? root.headerHeight + root.contentSpacing + root.listHeight
-            : root.headerHeight + (root.showStartQueue ? 72 : 0)
-
-    implicitHeight:
-        (root.hasTracks || root.showStartQueue) ? root.verticalMargin * 2 + root.contentHeight : 0
+    function resumeFollowing() { trackList.resumeFollowing() }
 
     Rectangle {
         anchors.fill: parent
@@ -71,19 +67,30 @@ Item {
 
         spacing: root.contentSpacing
 
-        Label {
+        Row {
             width: parent.width
             height: root.headerHeight
-
-            text: qsTr("Моя волна")
-
-            color: AppTheme.textPrimary
-            font.pixelSize: root.compactMode ? 18 : 26
-            font.bold: true
-
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-            maximumLineCount: 1
+            spacing: 8
+            Label {
+                width: Math.max(0, parent.width - (returnButton.visible ? returnButton.width + parent.spacing : 0))
+                height: parent.height
+                text: qsTr("Моя волна")
+                color: AppTheme.textPrimary
+                font.pixelSize: root.compactMode ? 18 : 26
+                font.bold: true
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                maximumLineCount: 1
+            }
+            ModernButton {
+                id: returnButton
+                objectName: "waveReturnToCurrent"
+                anchors.verticalCenter: parent.verticalCenter
+                visible: root.playingIndex >= 0
+                text: root.followPlayback ? qsTr("К текущему треку") : qsTr("Следить за треком")
+                glyph: "play"
+                onClicked: root.resumeFollowing()
+            }
         }
 
         // Градиентный акцентный штрих под заголовком «Моя волна».
@@ -105,8 +112,13 @@ Item {
             emphasized: true
             onClicked: root.controller.selectQueuedTrack(0)
         }
-        ListView {
+        FollowTrackList {
             id: trackList
+            controller: root.controller
+            followKey: root.hasController && root.controller.playbackSourceType === "myWave"
+                ? String(root.controller.currentTrackId || "") : ""
+            showResumeButton: false
+            objectName: "waveTrackList"
 
             width: parent.width
             height: root.listHeight
@@ -117,14 +129,9 @@ Item {
             spacing: root.trackSpacing
 
             boundsBehavior: Flickable.StopAtBounds
-            interactive: root.trackCount > root.maxVisibleTracks
+            interactive: contentHeight > height
             cacheBuffer: root.trackHeight * 3
-
-            ScrollBar.vertical: ScrollBar {
-                policy: root.trackCount > root.maxVisibleTracks
-                    ? ScrollBar.AsNeeded
-                    : ScrollBar.AlwaysOff
-            }
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
             delegate: TrackRow {
                 width: trackList.width -
@@ -142,13 +149,9 @@ Item {
                 coverUri: model.coverUri
                 durationMs: model.durationMs
 
-                // В модели "Моей волны" trackId есть, но подсвечиваем
-                // по паре title+artist — так надёжнее при повторах
-                currentMatch: "titleArtist"
-
                 rowHeight: root.trackHeight
                 showAdd: false
-                showLike: false
+                showLike: true
                 showDislike: true
 
                 // Альбом в компактном режиме скрываем — не хватает
@@ -157,6 +160,7 @@ Item {
 
                 onActivated: {
                     if (root.hasController) {
+                        root.resumeFollowing()
                         root.controller.selectMyWaveTrack(model.index)
                     }
                 }

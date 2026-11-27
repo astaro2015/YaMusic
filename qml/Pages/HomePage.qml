@@ -4,6 +4,7 @@ import YaMusic 1.0
 
 Item {
     id: root
+    readonly property bool fillHeight: false
 
     property var controller
 
@@ -129,6 +130,8 @@ Item {
 
         // ---- Приветствие ----
         Label {
+            width: parent.width
+            elide: Text.ElideRight
             text: root.greeting()
             color: AppTheme.textPrimary
             font.pixelSize: 28
@@ -243,18 +246,19 @@ Item {
         signal playRequested(int index, var item)
 
         readonly property int columns: Math.max(
-            1, Math.floor(gridSection.width / (gridSection.cardWidth + gridSection.cardSpacing)))
+            1, Math.floor((gridSection.width + gridSection.cardSpacing) / (gridSection.cardWidth + gridSection.cardSpacing)))
 
         readonly property int rowCount: Math.ceil(
             (gridSection.model ? gridSection.model.length : 0) / gridSection.columns)
 
         readonly property int cardHeight: gridSection.cardWidth + 52
 
-        implicitHeight:
-            listHeader.implicitHeight +
-            gridSection.rowCount * (gridSection.cardHeight + 22)
+        implicitHeight: sectionContent.implicitHeight
+        height: implicitHeight
 
         Column {
+            id: sectionContent
+            width: gridSection.width
             spacing: 14
 
             Label {

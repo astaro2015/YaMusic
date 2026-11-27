@@ -27,6 +27,8 @@ QVariant AlbumModel::data(const QModelIndex &index, int role) const {
     return track.liked;
   case AvailableRole:
     return track.available;
+  case PublicationDateRole:
+    return track.publicationDate.isValid() ? track.publicationDate.date().toString(Qt::ISODate) : QString();
   case ArtistsRole:
     return artistsToVariantList(track.artists);
   }
@@ -43,7 +45,7 @@ QHash<int, QByteArray> AlbumModel::roleNames() const {
           {DurationMsRole, "durationMs"},
           {LikedRole, "liked"},
           {AvailableRole, "available"},
-          {ArtistsRole, "artists"}};
+          {ArtistsRole, "artists"}, {PublicationDateRole, "publicationDate"}};
 }
 
 void AlbumModel::setAlbum(const AlbumDetails &album) {

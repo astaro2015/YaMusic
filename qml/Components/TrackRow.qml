@@ -15,23 +15,20 @@ Item {
     // подробный список, ссылки строятся из одного artist/artistId.
     property var artists: []
     property string album: ""
+    property string publicationDate: ""
     property string albumId: ""
     property string coverUri: ""
     property int durationMs: 0
 
-    // Подсветка текущего трека: по trackId (обычно) или по паре
-    // title+artist (моя волна — в ролях модели нет trackId)
-    property string currentMatch: "id"
+    // Current-track matching uses the same ID as FollowTrackList.
+    readonly property bool highlighted: root.hasController && root.trackId.length > 0
+        && String(root.controller.currentTrackId || "") === root.trackId
 
-    readonly property bool highlighted: root.currentMatch === "titleArtist"
-        ? root.hasController
-            && String(root.controller.currentTrackTitle || "") === root.title
-            && String(root.controller.currentTrackArtist || "") === root.artist
-        : root.hasController
-            && root.trackId.length > 0
-            && String(root.controller.currentTrackId || "") === root.trackId
-
-    property bool liked: false
+    readonly property bool liked: {
+        if (!root.hasController || !root.trackId.length || root.trackId.trim().toLowerCase().startsWith("local:")) return false
+        root.controller.likesRevision
+        return root.controller.isTrackLiked(root.trackId)
+    }
     property bool showLike: false
     property bool showDislike: false
     property bool showAdd: false
@@ -121,6 +118,7 @@ Item {
 
     width: parent ? Math.max(0, parent.width - root.scrollbarOffset) : 0
     height: root.rowHeight
+    clip: true
 
     signal activated()
     signal addRequested(string trackId, string albumId)
@@ -128,6 +126,7 @@ Item {
 
     TrackContextMenu {
         id: contextMenu
+        objectName: "trackContextMenu"
 
         controller: root.controller
         trackId: root.trackId
@@ -305,14 +304,15 @@ Item {
                 width: Math.min(albumLabel.implicitWidth, trackInfo.width)
                 height: albumLabel.height
 
-                visible: root.showAlbum && root.album.length > 0
+                visible: root.publicationDate.length > 0 || (root.showAlbum && root.album.length > 0)
 
                 Label {
                     id: albumLabel
 
                     width: parent.width
 
-                    text: root.album
+                    text: root.publicationDate.length > 0 ? root.publicationDate : root.album
+                    textFormat: Text.PlainText
                     color: albumMouseArea.containsMouse
                         ? AppTheme.accent
                         : AppTheme.textMuted
@@ -328,7 +328,7 @@ Item {
                     anchors.fill: parent
 
                     hoverEnabled: true
-                    enabled: root.albumId.length > 0 && root.hasController
+                    enabled: root.publicationDate.length === 0 && root.albumId.length > 0 && root.hasController
                     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                     z: 10
 
@@ -456,13 +456,19 @@ Item {
                 Icon {
                     anchors.centerIn: parent
 
+                    objectName: "trackLikeIcon"
                     glyph: root.liked ? "heartFilled" : "heart"
                     color: root.liked ? AppTheme.accent : AppTheme.textSecondary
                     size: 21
                 }
 
+                ToolTip.visible: likeMouse.containsMouse
+                ToolTip.text: root.liked ? qsTr("Убрать из любимых") : qsTr("Мне нравится")
                 MouseArea {
+                    id: likeMouse
+                    objectName: "trackLikeMouse"
                     anchors.fill: parent
+                    hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
 
                     onClicked: {
@@ -481,6 +487,7 @@ Item {
 
                 Icon {
                     anchors.centerIn: parent
+                    objectName: "trackDislikeIcon"
                     glyph: "heartOff"
                     color: root.disliked ? AppTheme.accent
                         : dislikeMouse.containsMouse ? AppTheme.textPrimary : AppTheme.textSecondary
@@ -488,8 +495,11 @@ Item {
                     Behavior on color { ColorAnimation { duration: 120 } }
                 }
 
+                ToolTip.visible: dislikeMouse.containsMouse
+                ToolTip.text: root.disliked ? qsTr("Снять дизлайк") : qsTr("Не нравится")
                 MouseArea {
                     id: dislikeMouse
+                    objectName: "trackDislikeMouse"
 
                     anchors.fill: parent
                     hoverEnabled: true

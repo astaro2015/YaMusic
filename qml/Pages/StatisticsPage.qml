@@ -118,7 +118,7 @@ Item {
                     spacing: 8
 
                     Item {
-                        width: parent.width / 4 - parent.spacing / 2
+                        width: (parent.width - 3 * parent.spacing) / 4
                         height: parent.height
 
                         Column {
@@ -145,7 +145,7 @@ Item {
                     }
 
                     Item {
-                        width: parent.width / 4 - parent.spacing / 2
+                        width: (parent.width - 3 * parent.spacing) / 4
                         height: parent.height
 
                         Column {
@@ -172,7 +172,7 @@ Item {
                     }
 
                     Item {
-                        width: parent.width / 4 - parent.spacing / 2
+                        width: (parent.width - 3 * parent.spacing) / 4
                         height: parent.height
 
                         Column {
@@ -199,7 +199,7 @@ Item {
                     }
 
                     Item {
-                        width: parent.width / 4 - parent.spacing / 2
+                        width: (parent.width - 3 * parent.spacing) / 4
                         height: parent.height
 
                         Column {

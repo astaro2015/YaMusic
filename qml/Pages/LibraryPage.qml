@@ -22,6 +22,7 @@ Item {
 
     Flickable {
         id: pageFlickable
+        readonly property bool trackFollowViewport: true
 
         anchors.fill: parent
 
@@ -309,8 +310,10 @@ Item {
                     border.width: 1
                     border.color: AppTheme.borderSubtle
 
-                    ListView {
+                    FollowTrackList {
                         id: likedTracksView
+                        objectName: "likedTracksView"
+                        controller: root.controller
 
                         anchors.fill: parent
                         anchors.margins: 10
@@ -339,7 +342,6 @@ Item {
                             albumId: model.albumId
                             coverUri: model.coverUri
                             durationMs: model.durationMs
-                            liked: model.liked
                             showLike: true
                             showDislike: true
 
@@ -389,7 +391,7 @@ Item {
                     width: parent.width
 
                     height: albumGridView.count > 0
-                        ? Math.min(albumGridView.count * 74 + 20, 5 * 74 + 20)
+                        ? Math.min(Math.ceil(albumGridView.count / albumGridView.columns), 5) * albumGridView.cellHeight + 20
                         : 120
 
                     radius: 12
@@ -401,6 +403,7 @@ Item {
 
                     GridView {
                         id: albumGridView
+                        readonly property int columns: Math.max(1, Math.floor(width / cellWidth))
 
                         anchors.fill: parent
                         anchors.margins: 10
@@ -409,7 +412,7 @@ Item {
                         cellHeight: 64
 
                         clip: true
-                        interactive: albumGridView.count > 5
+                        interactive: contentHeight > height
                         boundsBehavior: Flickable.StopAtBounds
 
                         model: root.controller !== null && root.controller !== undefined
@@ -550,7 +553,7 @@ Item {
                     width: parent.width
 
                     height: artistGridView.count > 0
-                        ? Math.min(artistGridView.count * 74 + 20, 5 * 74 + 20)
+                        ? Math.min(Math.ceil(artistGridView.count / artistGridView.columns), 5) * artistGridView.cellHeight + 20
                         : 120
 
                     radius: 12
@@ -562,6 +565,7 @@ Item {
 
                     GridView {
                         id: artistGridView
+                        readonly property int columns: Math.max(1, Math.floor(width / cellWidth))
 
                         anchors.fill: parent
                         anchors.margins: 10
@@ -570,7 +574,7 @@ Item {
                         cellHeight: 64
 
                         clip: true
-                        interactive: artistGridView.count > 5
+                        interactive: contentHeight > height
                         boundsBehavior: Flickable.StopAtBounds
 
                         model: root.controller !== null && root.controller !== undefined

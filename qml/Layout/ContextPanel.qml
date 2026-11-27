@@ -11,6 +11,7 @@ Item {
         id: panelLoader
 
         anchors.fill: parent
+        active: root.visible
 
         source: root.sourceForContext(root.contextType)
 
@@ -31,13 +32,13 @@ Item {
     function sourceForContext(type) {
         switch (type) {
             case "artist":
-                return "qrc:/qt/qml/YaMusic/Context/ContextPanelArtist.qml"
+                return "../Context/ContextPanelArtist.qml"
             case "album":
-                return "qrc:/qt/qml/YaMusic/Context/ContextPanelAlbum.qml"
+                return "../Context/ContextPanelAlbum.qml"
             case "library":
-                return "qrc:/qt/qml/YaMusic/Context/ContextPanelLibrary.qml"
+                return "../Context/ContextPanelLibrary.qml"
             case "playlist":
-                return "qrc:/qt/qml/YaMusic/Context/ContextPanelPlaylist.qml"
+                return "../Context/ContextPanelPlaylist.qml"
             default:
                 return ""
         }

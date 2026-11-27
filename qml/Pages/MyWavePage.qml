@@ -10,7 +10,8 @@ Item {
     // Страница занимает всю высоту области просмотра, а не свою контентную.
     readonly property bool fillHeight: true
 
-    anchors.fill: parent
+    width: parent ? parent.width : 0
+    height: parent ? parent.height : 0
 
     implicitWidth: width
     implicitHeight: height

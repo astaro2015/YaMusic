@@ -81,6 +81,7 @@ public:
 public slots:
   void play();
   void playUrl(const QString &url);
+  void playLocalCue(const QString &path, qint64 startFrame, qint64 endFrame);
   void playDevice(QIODevice *device);
 
   // Плавный переход в другой источник: уходящий голос гаснет, приходящий
@@ -133,7 +134,7 @@ private:
   void startNativeProcess();
   void stopNativeProcess(bool releaseSource);
   void nativeFailure(const QString &message);
-  void beginNativeFile(const QString &path);
+  void beginNativeFile(const QString &path, qint64 startFrame=-1, qint64 endFrame=-1);
   void publishNativeFile(const QString &path, bool start);
   QString nativeHelperPath() const;
   bool m_discoverNative = true;
@@ -168,6 +169,7 @@ private:
   std::shared_ptr<NativeStaging> m_nativeTemp;
   std::vector<std::shared_ptr<NativeStaging>> m_nativeRetired;
   qint64 m_nativePosition = 0;
+  qint64 m_nativeCueStart=-1, m_nativeCueEnd=-1;
   NativeAudio::Phase m_nativePhase = NativeAudio::Phase::Idle;
   quint64 m_nativeGeneration = 0;
   bool m_nativeWarningPending = false;

@@ -257,10 +257,18 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
 
   connect(m_likesService, &LikesService::likeChanged, this,
           [this](const QString &trackId, bool) {
+            ++m_likesRevision;
+            emit likesChanged();
             if (trackId == currentTrackId()) {
-              emit currentTrackChanged();
+              emit currentTrackLikedChanged();
             }
           });
+
+  connect(m_likesService, &LikesService::likesLoaded, this, [this]() {
+    ++m_likesRevision;
+    emit likesChanged();
+    emit currentTrackLikedChanged();
+  });
 
   connect(m_likesService, &LikesService::albumLikeChanged, this,
           [this](const QString &, bool) {
@@ -544,6 +552,7 @@ void AppController::connectPlayback() {
             m_statsPosition = 0;
             m_statsCounted = false;
             emit currentTrackChanged();
+            emit currentTrackLikedChanged();
 
             const Track track = m_playbackController->currentTrack();
             if (track.isLocal()) {
@@ -748,7 +757,12 @@ void AppController::toggleLike(const QString &trackId, bool liked) {
     return;
   }
 
-  const bool wasLiked = liked;
+  if (m_likesService->ratingPending(id)) {
+    emit statusChanged(tr("Оценка трека уже отправляется"));
+    return;
+  }
+  Q_UNUSED(liked);
+  const bool wasLiked = m_likesService->isLiked(id);
 
   if (wasLiked) {
     m_likesService->removeLike(m_accountUid, id);
@@ -776,7 +790,12 @@ void AppController::toggleDislike(const QString &trackId, bool disliked) {
     return;
   }
 
-  const bool wasDisliked = disliked;
+  if (m_likesService->ratingPending(id)) {
+    emit statusChanged(tr("Оценка трека уже отправляется"));
+    return;
+  }
+  Q_UNUSED(disliked);
+  const bool wasDisliked = m_likesService->isDisliked(id);
   if (wasDisliked) m_aiDislikesConfirmed.remove(id);
 
   if (wasDisliked) {
@@ -791,6 +810,10 @@ void AppController::toggleDislike(const QString &trackId, bool disliked) {
   }
 
   m_personalController->reportMyWaveDislike(id, !wasDisliked);
+}
+
+bool AppController::isTrackLiked(const QString &trackId) const {
+  return !isLocalTrackId(trackId) && m_likesService->isLiked(trackId);
 }
 
 bool AppController::isTrackDisliked(const QString &trackId) const {
@@ -1491,6 +1514,16 @@ bool AppController::currentArtistLiked() const {
   }
 
   return m_likesService->isArtistLiked(artistId);
+}
+
+QString AppController::currentLocalTrackPath() const {
+  const auto track=m_playbackController->currentTrack();
+  return track.localCuePath.isEmpty()?track.localPath:track.localCuePath;
+}
+
+QString AppController::currentLocalTrackKey() const {
+  const auto track=m_playbackController->currentTrack();
+  return track.isLocal()?track.id:QString();
 }
 
 bool AppController::currentTrackLocal() const {

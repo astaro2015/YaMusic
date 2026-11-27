@@ -97,16 +97,19 @@ ApplicationWindow {
         }
     }
 
-    Column {
+    Item {
         anchors.fill: parent
-        spacing: 0
+        clip: true
 
         visible: authController.authenticated &&
             window.activeOverlay === window.overlayNone
 
         MainLayout {
-            width: parent.width
-            height: parent.height - nowPlayingBar.height
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: nowPlayingBar.top
+            clip: true
 
             controller: appController
             authController: authController
@@ -117,8 +120,11 @@ ApplicationWindow {
         NowPlayingBar {
             id: nowPlayingBar
 
-            width: parent.width
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
             height: 124
+            z: 1
 
             controller: appController
 
@@ -175,6 +181,10 @@ ApplicationWindow {
 
     StatusBar {
         id: statusBar
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: 8
+        anchors.rightMargin: 8
     }
 
     // Отчёты о падениях: диалог живёт в окне, а не в топбаре, — тогда он

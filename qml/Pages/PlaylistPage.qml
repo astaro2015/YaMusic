@@ -23,6 +23,7 @@ Item {
     }
 
     Column {
+        id: playlistContent
         anchors.fill: parent
         anchors.margins: 20
 
@@ -30,6 +31,7 @@ Item {
 
         // Шапка плейлиста
         Row {
+            id: playlistHeader
             width: parent.width
             height: 180
 
@@ -225,7 +227,7 @@ Item {
             id: playlistView
 
             width: parent.width
-            height: Math.max(0, parent.height - 200)
+            height: Math.max(0, playlistContent.height - playlistHeader.height - playlistContent.spacing)
 
             controller: root.controller
 

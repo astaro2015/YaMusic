@@ -4,6 +4,7 @@ import YaMusic 1.0
 
 Item {
     id: root
+    readonly property bool fillHeight: false
 
     property var controller: null
     property string genreId: ""
@@ -31,7 +32,7 @@ Item {
 
     readonly property int margin: 20
     readonly property int spacing: 12
-    readonly property int columns: 6
+    readonly property int columns: Math.max(1, Math.min(6, Math.floor((contentColumn.width + 12) / (150 + 12))))
 
     // Ширина из реальной ширины сетки, чтобы карточки заполняли ряд
     readonly property real cardWidth:
@@ -168,21 +169,20 @@ Item {
         Rectangle {
             width: parent.width
 
-            height: root.genreController !== null &&
-                root.genreController.stationModel !== null &&
-                root.genreController.stationModel.count > 0
-                ? 60 + Math.min(root.genreController.stationModel.count, 6) * 68
-                : 0
+            height: visible ? stationColumn.implicitHeight + 28 : 0
 
             radius: 12
             color: AppTheme.panel
             border.width: 1
             border.color: AppTheme.borderSubtle
 
-            visible: height > 0
+            visible: stationView.count > 0
 
             Column {
-                anchors.fill: parent
+                id: stationColumn
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
                 anchors.margins: 14
 
                 spacing: 10
@@ -196,8 +196,10 @@ Item {
                     font.bold: true
                 }
 
-                ListView {
+                FollowTrackList {
                     id: stationView
+                    objectName: "stationView"
+                    controller: root.controller
 
                     width: parent.width
                     height: Math.min(count, 6) * 68

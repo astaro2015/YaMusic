@@ -11,6 +11,27 @@ def read(name):
     return (ROOT / name).read_text(encoding='utf-8')
 
 class UiAudit(unittest.TestCase):
+    def test_page_scroll_contract(self):
+        nav = read('qml/Layout/NavigationController.qml')
+        for page in set(re.findall(r'\.\./Pages/([^"\n]+\.qml)', nav)):
+            self.assertRegex(read('qml/Pages/' + page), r'readonly property bool fillHeight: (true|false)', page)
+        layout = read('qml/Layout/MainLayout.qml')
+        self.assertIn('interactive: !pageOwnsScroll', layout)
+        self.assertIn('contentHeight: pageOwnsScroll ? height', layout)
+        self.assertIn('anchors.bottom: nowPlayingBar.top', read('Main.qml'))
+
+    def test_station_uses_available_height(self):
+        station = read('qml/Pages/StationPage.qml')
+        self.assertIn('readonly property bool fillHeight: true', station)
+        self.assertIn('root.height - root.headerHeight - content.spacing', station)
+        self.assertNotIn('trackList.implicitHeight', station)
+        self.assertIn('objectName: "stationTrackList"', station)
+
+    def test_expanded_columns_reserve_spacing(self):
+        player = read('qml/Components/ExpandedNowPlaying.qml')
+        self.assertIn('(mainRow.width - mainRow.spacing) * 0.58', player)
+        self.assertIn('mainRow.width - playerPanel.width - mainRow.spacing', player)
+
     def test_registered_source_inventory(self):
         cmake = read('CMakeLists.txt')
         registered = re.findall(r'"\$\{YAMUSIC_QML_ROOT\}/([^"\n]+\.qml)"', cmake)
@@ -32,7 +53,10 @@ class UiAudit(unittest.TestCase):
                     continue
                 self.assertIsNone(re.search(rf'\b{native}\s*\{{', path.read_text(encoding='utf-8')), str(path))
             self.assertIn('AppTheme.', component.read_text(encoding='utf-8'))
-            self.assertIn(f'{modern} 1.0 {modern}.qml', read('CMakeLists.txt'))
+            cmake = read('CMakeLists.txt')
+            self.assertIn(f'Components/{modern}.qml', cmake)
+            self.assertIn('foreach(_file IN LISTS YAMUSIC_QML_FILES)', cmake)
+            self.assertIn('configure_file("${_file}" "${_qml_test_import}/YaMusic/${_rel}" COPYONLY)', cmake)
 
     def test_rename_wiring(self):
         card = read('qml/Home/PersonalPlaylistsSection.qml')
@@ -89,6 +113,52 @@ class UiAudit(unittest.TestCase):
         self.assertIn('barHeight: 40', bar)
         self.assertIn('onClicked: root.backRequested()', bar)
         self.assertIn('onBackRequested: navigationController.goBack()', layout)
+
+    def test_wave_viewport_and_follow_contract(self):
+        wave = read('qml/MyWave/MyWaveSection.qml')
+        layout = read('qml/Layout/MainLayout.qml')
+        self.assertIn('root.height - 2 * root.verticalMargin', wave)
+        self.assertIn('FollowTrackList {', wave)
+        shared = read('qml/Components/FollowTrackList.qml')
+        self.assertIn('positionViewAtIndex(i, ListView.Center)', shared)
+        self.assertIn('view.model.indexOfTrack(view.followKey)', shared)
+        self.assertIn('onMovementStarted: suspendFollowing()', shared)
+        self.assertIn('String(root.controller.currentTrackId || "") === root.trackId', read('qml/Components/TrackRow.qml'))
+        self.assertIn('showLike: true', wave)
+        self.assertIn('interactive: !pageOwnsScroll', layout)
+        self.assertIn('clip: true', read('Main.qml'))
+
+    def test_all_playable_lists_use_shared_follow(self):
+        for path in ('Home/PlaylistView.qml', 'MyWave/MyWaveSection.qml', 'Pages/AlbumPage.qml',
+                     'Pages/ArtistPage.qml', 'Pages/GenrePage.qml', 'Pages/LibraryPage.qml',
+                     'Pages/SearchPage.qml', 'Pages/StationPage.qml', 'Pages/LocalMusicPage.qml'):
+            self.assertIn('FollowTrackList {', read('qml/' + path), path)
+        base = read('src/Yandex/Catalog/TrackListModelBase.cpp')
+        self.assertIn('int TrackListModelBase::indexOfTrack', base)
+        self.assertIn('m_tracks.at(i).id == trackId', base)
+        follow = read('qml/Components/FollowTrackList.qml')
+        self.assertIn('function onModelReset()', follow)
+        self.assertIn('item.mapToItem(outer.contentItem', follow)
+        self.assertIn('view.resumeOnTrackChange', follow)
+        self.assertIn('trackFollowViewport: !pageOwnsScroll', read('qml/Layout/MainLayout.qml'))
+        self.assertIn('trackFollowViewport: true', read('qml/Pages/LibraryPage.qml'))
+        self.assertIn('currentLocalTrackPath', read('qml/Pages/LocalMusicPage.qml'))
+        self.assertIn('return track.isLocal() ? QString() : track.id;', read('src/Core/AppController.cpp'))
+
+    def test_rating_binding_and_confirmation_contract(self):
+        row = read('qml/Components/TrackRow.qml')
+        service = read('src/Yandex/Personal/LikesService.cpp')
+        controller = read('src/Core/AppController.cpp')
+        self.assertIn('root.controller.likesRevision', row)
+        self.assertIn('root.controller.isTrackLiked(root.trackId)', row)
+        self.assertIn('liked: root.liked', row)
+        self.assertIn('LikesService::likesLoaded', controller)
+        self.assertIn('m_ratingRequests.contains(id)', service)
+        self.assertIn('epoch != m_ratingEpoch', service)
+        self.assertIn('m_likeChangesDuringLoad', service)
+        self.assertIn('m_dislikeChangesDuringLoad', service)
+        self.assertIn('!DislikeConfirmation::accepted(*body)', service)
+        self.assertIn('ratingPending(id)', controller)
 
     def test_release_audio_copy(self):
         for name in ['SettingsPage', 'HelpContent']:

@@ -3,6 +3,7 @@
 #include "PcmRing.h"
 #include "ExclusiveOptions.h"
 #include "WasapiFormat.h"
+#include "LocalPcm.h"
 #include <array>
 #include <numbers>
 #include "NativeLifecycle.h"
@@ -118,7 +119,7 @@ struct Input : NativeAudio::NonCopyable {
         io=avio_alloc_context(buffer,65536,0,&file,readPacket,nullptr,seekPacket); if(!io){av_free(buffer); fail("AVIO allocation failed");}
         fmt=avformat_alloc_context(); if(!fmt) fail("Format allocation failed"); fmt->pb=io; fmt->flags|=AVFMT_FLAG_CUSTOM_IO;
         struct Options : NativeAudio::NonCopyable { AVDictionary *p=nullptr; ~Options(){av_dict_free(&p);} } options;
-        avCheck(av_dict_set(&options.p,"format_whitelist","flac,mov,mp4,m4a,3gp,3g2,mj2,mp3,aac,ogg,wav,matroska,webm",0),"Format whitelist");
+        avCheck(av_dict_set(&options.p,"format_whitelist","flac,mov,mp4,m4a,3gp,3g2,mj2,mp3,aac,ogg,wav,matroska,webm,ape,wv",0),"Format whitelist");
         avCheck(av_dict_set(&options.p,"protocol_whitelist","file",0),"Protocol whitelist");
         avCheck(avformat_open_input(&fmt,nullptr,nullptr,&options.p),"Open audio");
         avCheck(avformat_find_stream_info(fmt,nullptr),"Read audio format");
@@ -239,12 +240,16 @@ struct Output : NativeAudio::NonCopyable {
 struct Swr : NativeAudio::NonCopyable { SwrContext *p=nullptr; ~Swr(){swr_free(&p);} };
 struct Frame : NativeAudio::NonCopyable { AVFrame *p=av_frame_alloc(); ~Frame(){av_frame_free(&p);} };
 struct Packet : NativeAudio::NonCopyable { AVPacket *p=av_packet_alloc(); ~Packet(){av_packet_free(&p);} };
-void playFile(const Device &dev,const QString &path,qint64 seekMs,bool music,int checkWidth=0,NativeAudio::ExclusiveOptions options={}){
+void playFile(const Device &dev,const QString &path,qint64 seekMs,bool music,int checkWidth=0,NativeAudio::ExclusiveOptions options={},qint64 cueStart=-1,qint64 cueEnd=-1){
     auto in=std::make_unique<Input>(path);int index=in->open(); auto *c=in->codec;
     bool timestampSeek=false;
     // Seek to a point before the target, then trim decoded frames by PTS.
     // A failed demuxer seek reopens the input (its cursor is unspecified).
-    if(seekMs>=2000 && c->sample_rate>=8000 && c->sample_rate<=384000){
+    // Keep the established online seek path; new exact local formats use
+    // sequential decoding until their timestamp behavior has been tested.
+    const bool newExactCodec=c->codec_id==AV_CODEC_ID_APE || c->codec_id==AV_CODEC_ID_ALAC || c->codec_id==AV_CODEC_ID_WAVPACK ||
+        QString::fromLatin1(avcodec_get_name(c->codec_id)).startsWith("pcm_");
+    if(cueStart<0 && !newExactCodec && seekMs>=2000 && c->sample_rate>=8000 && c->sample_rate<=384000){
         const auto *st=in->fmt->streams[index];
         if(st->time_base.num>0 && st->time_base.den>0){
             const auto origin=st->start_time==AV_NOPTS_VALUE?int64_t(0):st->start_time;
@@ -258,32 +263,47 @@ void playFile(const Device &dev,const QString &path,qint64 seekMs,bool music,int
     }
     const int rate=c->sample_rate,ch=c->ch_layout.nb_channels;
     if(rate<8000||rate>384000||ch<1||ch>8)fail("Unsupported PCM rate or channels");
-    const bool flac=c->codec_id==AV_CODEC_ID_FLAC;
-    const int bits=c->bits_per_raw_sample;
-    if(flac && (bits<0||bits>32))fail("Invalid FLAC source precision");
+    const auto sampleType=av_get_packed_sample_fmt(c->sample_fmt);
+    const bool integerType=sampleType==AV_SAMPLE_FMT_U8 || sampleType==AV_SAMPLE_FMT_S16 || sampleType==AV_SAMPLE_FMT_S32;
+    const bool pcmCodec=av_get_exact_bits_per_sample(c->codec_id)>0 &&
+        QString::fromLatin1(avcodec_get_name(c->codec_id)).startsWith("pcm_");
+    const bool integerCodec=music && (c->codec_id==AV_CODEC_ID_FLAC || c->codec_id==AV_CODEC_ID_APE || c->codec_id==AV_CODEC_ID_ALAC ||
+        (c->codec_id==AV_CODEC_ID_WAVPACK && integerType) || (pcmCodec && integerType));
+    const bool floatingLossless=music && (c->codec_id==AV_CODEC_ID_WAVPACK || pcmCodec) && sampleType==AV_SAMPLE_FMT_FLT;
+    if(music && (pcmCodec || c->codec_id==AV_CODEC_ID_WAVPACK) && !integerType && !floatingLossless)
+        fail("Unsupported exact PCM representation (including Float64)");
+    int bits=c->bits_per_raw_sample;
+    if(!bits)bits=in->fmt->streams[index]->codecpar->bits_per_raw_sample;
+    if(!bits && pcmCodec)bits=av_get_exact_bits_per_sample(c->codec_id);
+    if(integerCodec && (bits<0||bits>32))fail("Invalid integer source precision");
     QList<PaSampleFormat> formats;
     if(!music) formats={paInt16,paInt24,paInt32};
-    else if(flac) formats=bits==0?QList<PaSampleFormat>{paInt32}:bits<=16?QList<PaSampleFormat>{paInt16,paInt24,paInt32}:bits<=24?QList<PaSampleFormat>{paInt24,paInt32}:QList<PaSampleFormat>{paInt32};
+    else if(integerCodec) formats=bits==0?QList<PaSampleFormat>{paInt32}:bits<=16?QList<PaSampleFormat>{paInt16,paInt24,paInt32}:bits<=24?QList<PaSampleFormat>{paInt24,paInt32}:QList<PaSampleFormat>{paInt32};
+    else if(floatingLossless) formats={paFloat32};
     else formats={paFloat32,paInt32};
-    // Only FLAC of known precision <=24 can use the explicit 24-in-32
-    // fallback. Preserve the existing order and never use this for ASIO.
-    if(music && flac && dev.host==paWASAPI && bits>0 && bits<=24)formats.append(paCustomFormat);
+    if(music && integerCodec && dev.host==paWASAPI && bits>0 && bits<=24)formats.append(paCustomFormat);
     if(music && dev.host==paWASAPI && options.pcm){
-        if(flac && !options.acceptsFlac(bits))fail("Selected PCM format cannot preserve source FLAC precision");
-        // MP3 has no exact integer source precision; leave its automatic decoder path alone.
-        if(flac) formats={options.pcm==16?paInt16:options.pcm==24?paInt24:options.pcm==2432?paCustomFormat:paInt32};
+        if(integerCodec && !options.acceptsFlac(bits))fail("Selected PCM format cannot preserve source integer precision");
+        if(floatingLossless)fail("Float32 source requires Auto PCM mode");
+        if(integerCodec) formats={options.pcm==16?paInt16:options.pcm==24?paInt24:options.pcm==2432?paCustomFormat:paInt32};
     }
+    const auto range=NativeAudio::localRange(rate,seekMs,cueStart,cueEnd);
+    if(!range)fail("Invalid local sample range");
     Output out;out.music=music;out.startMs=seekMs;
     const auto *durationStream=in->fmt->streams[index];
     const auto durationMs=durationStream->duration>0 ? av_rescale_q(durationStream->duration,durationStream->time_base,AVRational{1,1000}) :
       (in->fmt->duration>0 ? av_rescale_q(in->fmt->duration,AVRational{1,AV_TIME_BASE},AVRational{1,1000}) : 0);
-    if(durationMs>0 && durationMs<=86400000)out.sourceDurationMs=durationMs; if(dev.host==paWASAPI)out.options=options;
+    if(cueEnd>=0)out.sourceDurationMs=(cueEnd-cueStart)*1000/75;
+    else if(durationMs>0 && durationMs<=86400000)out.sourceDurationMs=std::max<qint64>(0,durationMs-(cueStart<0?0:cueStart*1000/75));
+    if(dev.host==paWASAPI)out.options=options;
     bool floatOut=false;
-    if(checkWidth){if(!flac||checkWidth<2||checkWidth>4)fail("Offline test requires FLAC and 16/24/32 bit integer PCM");out.testOnly=true;out.rate=rate;out.channels=ch;out.bytes=checkWidth;out.validBits=checkWidth*8;}
+    if(checkWidth){if(!integerCodec||checkWidth<2||checkWidth>4)fail("Offline test requires integer PCM source and 16/24/32 bit output");out.testOnly=true;out.rate=rate;out.channels=ch;out.bytes=checkWidth;out.validBits=checkWidth*8;}
     else floatOut=out.open(dev,rate,ch,formats);
     const auto dst=floatOut?AV_SAMPLE_FMT_FLT:out.bytes==2?AV_SAMPLE_FMT_S16:AV_SAMPLE_FMT_S32;
     Swr convert;Frame f;Packet packet;if(!f.p||!packet.p)fail("Decoder allocation failed");
-    AVSampleFormat src=AV_SAMPLE_FMT_NONE; qint64 skip=seekMs*rate/1000;
+    AVSampleFormat src=AV_SAMPLE_FMT_NONE; qint64 skip=range->first;
+    qint64 remaining=range->count;
+    auto take=[&](int n){if(remaining<0)return n; const int used=int(std::min<qint64>(remaining,n));remaining-=used;return used;};
     const auto targetSample=skip;
     bool reached=false;
     auto dropSamples=[&](int samples){
@@ -305,22 +325,41 @@ void playFile(const Device &dev,const QString &path,qint64 seekMs,bool music,int
     auto frame=[&]{
         if(f.p->sample_rate!=rate||av_channel_layout_compare(&f.p->ch_layout,&c->ch_layout)!=0)fail("PCM format changed inside track");
         auto fmt=static_cast<AVSampleFormat>(f.p->format);
-        if(flac){
-            // No libswresample at all for FLAC. Preserve integer samples and
-            // change only their storage width, rejecting loss of real bits.
-            if(fmt!=AV_SAMPLE_FMT_S16 && fmt!=AV_SAMPLE_FMT_S32)fail("FLAC decoder did not provide integer PCM");
+        if(integerCodec){
+            // Preserve integer PCM for both packed and planar FFmpeg decoders.
+            const auto packedType=av_get_packed_sample_fmt(fmt);
+            const int srcWidth=packedType==AV_SAMPLE_FMT_U8?1:packedType==AV_SAMPLE_FMT_S16?2:packedType==AV_SAMPLE_FMT_S32?4:0;
+            const bool planar=av_sample_fmt_is_planar(fmt);
             const int samples=f.p->nb_samples;
-            if(samples<0||samples>1048576||!f.p->data[0])fail("Invalid FLAC frame");
+            if(!srcWidth||samples<0||samples>1048576||!f.p->extended_data)fail("Invalid integer PCM frame");
+            if(!samples)return;
+            if(f.p->linesize[0]<0 || size_t(f.p->linesize[0])<size_t(samples)*(planar?1:ch)*srcWidth)fail("Short decoded PCM buffer");
+            for(int plane=0;plane<(planar?ch:1);++plane)if(!f.p->extended_data[plane])fail("Missing decoded PCM plane");
             const int drop=dropSamples(samples);
-            const int n=samples-drop;if(!n)return;
-            const int srcWidth=fmt==AV_SAMPLE_FMT_S16?2:4;
-            if(f.p->linesize[0]<0 || size_t(f.p->linesize[0])<size_t(samples)*ch*srcWidth)fail("Short decoded FLAC buffer");
+            const int n=take(samples-drop);if(!n)return;
             std::vector<unsigned char> packed(size_t(n)*ch*out.bytes);
-            for(int i=0;i<n*ch;++i){
-                const auto *p=f.p->data[0]+size_t(drop*ch+i)*srcWidth;
-                int32_t v=0;if(srcWidth==2){int16_t w;std::memcpy(&w,p,2);v=NativeAudio::widen16(w);}else std::memcpy(&v,p,4);
-                if(!NativeAudio::packExactValid(v,unsigned(out.bytes),unsigned(out.validBits),std::span(packed).subspan(size_t(i)*out.bytes,size_t(out.bytes))))fail("Driver PCM format would truncate FLAC samples");
+            for(int i=0;i<n;++i)for(int channel=0;channel<ch;++channel){
+                const auto *p=f.p->extended_data[planar?channel:0]+size_t(planar?drop+i:(drop+i)*ch+channel)*srcWidth;
+                const int32_t v=NativeAudio::widenInteger(p,srcWidth);
+                const auto pos=size_t(i*ch+channel)*out.bytes;
+                if(!NativeAudio::packExactValid(v,unsigned(out.bytes),unsigned(out.validBits),std::span(packed).subspan(pos,size_t(out.bytes))))fail("Driver PCM format would truncate integer samples");
             }
+            out.push(packed,n);return;
+        }
+        if(floatingLossless){
+            // Interleave Float32 without numeric conversion; hardware may still alter it.
+            if(!floatOut || av_get_packed_sample_fmt(fmt)!=AV_SAMPLE_FMT_FLT)fail("Float PCM precision changed");
+            const bool planar=av_sample_fmt_is_planar(fmt);
+            const int samples=f.p->nb_samples;
+            if(samples<0||samples>1048576||!f.p->extended_data)fail("Invalid Float32 PCM frame");
+            if(!samples)return;
+            if(f.p->linesize[0]<0 || size_t(f.p->linesize[0])<size_t(samples)*(planar?1:ch)*4)fail("Short decoded Float32 buffer");
+            for(int plane=0;plane<(planar?ch:1);++plane)if(!f.p->extended_data[plane])fail("Missing decoded Float32 plane");
+            const int drop=dropSamples(samples);const int n=take(samples-drop);if(!n)return;
+            if(!planar){out.push(std::span<const unsigned char>(f.p->extended_data[0]+size_t(drop)*ch*4,size_t(n)*ch*4),n);return;}
+            std::vector<unsigned char> packed(size_t(n)*ch*4);
+            for(int i=0;i<n;++i)for(int channel=0;channel<ch;++channel)
+                std::memcpy(packed.data()+size_t(i*ch+channel)*4,f.p->extended_data[channel]+size_t(drop+i)*4,4);
             out.push(packed,n);return;
         }
         if(!convert.p){src=fmt;avCheck(swr_alloc_set_opts2(&convert.p,&c->ch_layout,dst,rate,&c->ch_layout,src,rate,0,nullptr),"PCM layout");avCheck(swr_init(convert.p),"PCM conversion");}
@@ -334,7 +373,7 @@ void playFile(const Device &dev,const QString &path,qint64 seekMs,bool music,int
         const int srcWidth=av_get_bytes_per_sample(src);
         if(srcWidth<=0 || f.p->linesize[0]<0 || size_t(f.p->linesize[0])<size_t(samples)*srcWidth*(planes==1?ch:1))fail("Short decoded PCM plane");
         int n=swr_convert(convert.p,dstData,samples,srcData,samples);avCheck(n,"Convert PCM");if(n!=samples)fail("Unexpected PCM resampling delay");
-        const int drop=dropSamples(n);n-=drop;if(!n)return;
+        const int drop=dropSamples(n);n=take(n-drop);if(!n)return;
         const unsigned char *data=pcm.data()+size_t(drop)*ch*width;
         if(!music){ // only the warning, never the source track
             for(int i=0;i<n*ch;++i){auto *p=pcm.data()+size_t(drop*ch+i)*width;if(width==2){int16_t v;std::memcpy(&v,p,2);v=int16_t(v*0.55);std::memcpy(p,&v,2);}else{int32_t v;std::memcpy(&v,p,4);v=int32_t(v*0.55);std::memcpy(p,&v,4);}}
@@ -342,9 +381,10 @@ void playFile(const Device &dev,const QString &path,qint64 seekMs,bool music,int
         if(out.bytes==3){std::vector<unsigned char> packed(size_t(n)*ch*3);for(int i=0;i<n*ch;++i){int32_t v;std::memcpy(&v,data+size_t(i)*4,4);if(!NativeAudio::pack24(v,std::span(packed).subspan(size_t(i)*3,3)))fail("Invalid PCM24 destination");}out.push(packed,n);}
         else out.push(std::span<const unsigned char>(pcm).subspan(size_t(drop)*ch*width),n);
     };
-    auto drain=[&]{for(;;){int e=avcodec_receive_frame(c,f.p);if(e==AVERROR(EAGAIN)||e==AVERROR_EOF)return;avCheck(e,"Decode frame");frame();av_frame_unref(f.p);}};
-    int e;while((e=av_read_frame(in->fmt,packet.p))>=0){if(packet.p->stream_index==index){avCheck(avcodec_send_packet(c,packet.p),"Decode packet");drain();}av_packet_unref(packet.p);}
-    if(e!=AVERROR_EOF)avCheck(e,"Read audio packet");avCheck(avcodec_send_packet(c,nullptr),"Flush decoder");drain();
+    auto drain=[&]{for(;remaining!=0;){int e=avcodec_receive_frame(c,f.p);if(e==AVERROR(EAGAIN)||e==AVERROR_EOF)return;avCheck(e,"Decode frame");frame();av_frame_unref(f.p);}};
+    int e=AVERROR_EOF;while(remaining!=0 && (e=av_read_frame(in->fmt,packet.p))>=0){if(packet.p->stream_index==index){avCheck(avcodec_send_packet(c,packet.p),"Decode packet");drain();}av_packet_unref(packet.p);}
+    if(remaining!=0){if(e!=AVERROR_EOF)avCheck(e,"Read audio packet");avCheck(avcodec_send_packet(c,nullptr),"Flush decoder");drain();}
+    if(remaining>0)fail("CUE endpoint exceeds decoded audio");
     if(!reached)fail("Seek beyond decoded audio");out.finish();
 }
 }
@@ -353,10 +393,11 @@ int main(int argc,char **argv){
     try{
         auto args=app.arguments();
         if(args.size()==2 && args[1]=="--selftest") {report({{"event","selftest"},{"portaudio",QString::fromUtf8(Pa_GetVersionText())},{"ffmpeg",QString::fromUtf8(av_version_info())}});return 0;}
-        if((args.size()==4 || args.size()==5) && args[1]=="--decode-check"){
+        if((args.size()==4 || args.size()==5 || args.size()==7) && args[1]=="--decode-check"){
             bool ok=false;const int width=args[3].toInt(&ok);if(!ok||width<2||width>4||!QFileInfo(args[2]).isFile())fail("Invalid offline decode arguments");
-            qint64 ms=0;if(args.size()==5){ms=args[4].toLongLong(&ok);if(!ok||ms<0||ms>86400000)fail("Invalid seek position");}
-            playFile(Device{},args[2],ms,true,width);return 0;
+            qint64 ms=0;if(args.size()>=5){ms=args[4].toLongLong(&ok);if(!ok||ms<0||ms>86400000)fail("Invalid seek position");}
+            qint64 start=-1,end=-1;if(args.size()==7){bool a=false,b=false;start=args[5].toLongLong(&a);end=args[6].toLongLong(&b);if(!a||!b||start<0)fail("Invalid CUE range");}
+            playFile(Device{},args[2],ms,true,width,{},start,end);return 0;
         }
         PortAudio pa;
         if(args.size()==2 && args[1]=="--list") {QJsonArray rows;QStringList ambiguous;for(const auto &d:devices(&ambiguous))rows.append(QJsonObject{{"id",d.id},{"title",d.title}});report({{"event","devices"},{"items",rows},{"ambiguous",QJsonArray::fromStringList(ambiguous)}});return 0;}
@@ -385,12 +426,13 @@ int main(int argc,char **argv){
                 out.finish();report({{"event","done"}});return 0;
             }fail("Exclusive device not found");
         }
-        if((args.size()!=6&&args.size()!=9)||args[1]!="--play")fail("Invalid native playback arguments");
-        if(args.size()==9)parseOptions(6);
+        if((args.size()!=6&&args.size()!=9&&args.size()!=11)||args[1]!="--play")fail("Invalid native playback arguments");
+        if(args.size()>=9)parseOptions(6);
+        qint64 cueStart=-1,cueEnd=-1;if(args.size()==11){bool a=false,b=false;cueStart=args[9].toLongLong(&a);cueEnd=args[10].toLongLong(&b);if(!a||!b||cueStart<0)fail("Invalid CUE range");}
         bool ok=false;auto ms=args[4].toLongLong(&ok);if(!ok||ms<0||ms>86400000||!QFileInfo(args[3]).isFile())fail("Invalid local source or position");
         for(const auto &d:devices())if(d.id==args[2]){
             if(args[5]=="warning"&&ms==0){try{playFile(d,":/native/mp3-warning.wav",0,false,0,options);report({{"event","warning_finished"}});}catch(...){report({{"event","warning_failed"}});}}
-            playFile(d,args[3],ms,true,0,options);report({{"event","done"}});return 0;
+            playFile(d,args[3],ms,true,0,options,cueStart,cueEnd);report({{"event","done"}});return 0;
         }
         fail("Selected native device is unavailable");
     }catch(const std::exception &e){report({{"event","error"},{"message",QString::fromUtf8(e.what())}});return 1;}

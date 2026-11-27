@@ -3,6 +3,7 @@
 #include "../../Models/Track.h"
 #include "../YandexServiceBase.h"
 #include <QList>
+#include <QHash>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -29,6 +30,7 @@ public:
   void addArtistLike(const QString &uid, const QString &artistId);
   void removeArtistLike(const QString &uid, const QString &artistId);
   bool isLiked(const QString &trackId) const;
+  bool ratingPending(const QString &trackId) const { return m_ratingRequests.contains(trackId.trimmed()); }
   bool isAlbumLiked(const QString &albumId) const;
   bool isArtistLiked(const QString &artistId) const;
   bool isDisliked(const QString &trackId) const;
@@ -41,6 +43,7 @@ signals:
   void errorOccurred(const QString &message);
   void likeChanged(const QString &trackId, bool liked);
   void dislikeChanged(const QString &trackId, bool disliked);
+  void likesLoaded();
   void dislikesLoaded();
   void dislikeRequestFinished(const QString &uid, const QString &trackId, bool disliked, bool success);
   void albumLikeChanged(const QString &albumId, bool liked);
@@ -48,12 +51,21 @@ signals:
 
 private:
   void loadTracksByIds(const QStringList &trackIds);
+  void resetTrackRatings();
+  void rememberLikeChange(const QString &id, bool liked);
+  void rememberDislikeChange(const QString &id, bool disliked);
   void changeLike(const QString &uid, const QString &trackId, bool liked);
   void changeDislike(const QString &uid, const QString &trackId, bool disliked);
 
   bool m_loadingTracks = false;
   bool m_loadingAlbums = false;
   bool m_loadingArtists = false;
+  quint64 m_ratingEpoch = 0;
+  bool m_likesSnapshotPending = false;
+  bool m_dislikesSnapshotPending = false;
+  QHash<QString, bool> m_likeChangesDuringLoad;
+  QHash<QString, bool> m_dislikeChangesDuringLoad;
+  QSet<QString> m_ratingRequests;
   QSet<QString> m_likedTrackIds;
   QSet<QString> m_dislikedTrackIds;
   QString m_dislikesUid;

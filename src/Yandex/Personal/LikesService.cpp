@@ -12,6 +12,7 @@
 #include <QTimer>
 #include <QUrlQuery>
 #include <memory>
+#include <utility>
 
 namespace {
 
@@ -51,7 +52,39 @@ QStringList collectTrackIds(const QJsonArray &tracks) {
 
 } // namespace
 
-LikesService::LikesService(YandexAuth *auth, QObject *parent) : YandexServiceBase(auth, parent) {}
+LikesService::LikesService(YandexAuth *auth, QObject *parent) : YandexServiceBase(auth, parent) {
+  connect(auth, &YandexAuth::authenticationChanged, this, &LikesService::resetTrackRatings);
+}
+
+void LikesService::resetTrackRatings() {
+  ++m_ratingEpoch;
+  ++m_dislikesRevision;
+  m_loadingTracks = false;
+  m_likesSnapshotPending = false;
+  m_dislikesSnapshotPending = false;
+  m_likeChangesDuringLoad.clear();
+  m_dislikeChangesDuringLoad.clear();
+  m_ratingRequests.clear();
+  m_likedTrackIds.clear();
+  m_dislikedTrackIds.clear();
+  m_dislikesUid.clear();
+  emit likesLoaded();
+  emit dislikesLoaded();
+  emit loadingChanged(false);
+  emit tracksReceived({});
+}
+
+void LikesService::rememberLikeChange(const QString &id, bool liked) {
+  if (liked) m_likedTrackIds.insert(id);
+  else m_likedTrackIds.remove(id);
+  if (m_likesSnapshotPending) m_likeChangesDuringLoad.insert(id, liked);
+}
+
+void LikesService::rememberDislikeChange(const QString &id, bool disliked) {
+  if (disliked) m_dislikedTrackIds.insert(id);
+  else m_dislikedTrackIds.remove(id);
+  if (m_dislikesSnapshotPending) m_dislikeChangesDuringLoad.insert(id, disliked);
+}
 
 void LikesService::loadLikedTracks(const QString &uid) {
   if (!ensureAuthenticated()) {
@@ -71,17 +104,24 @@ void LikesService::loadLikedTracks(const QString &uid) {
   }
 
   m_loadingTracks = true;
+  m_likesSnapshotPending = true;
+  m_likeChangesDuringLoad.clear();
+  const auto epoch = m_ratingEpoch;
   emit loadingChanged(true);
   const QString path = QStringLiteral("/users/%1/likes/tracks").arg(uid.trimmed());
   QNetworkReply *reply = m_yandexClient->get(path);
 
   if (reply == nullptr) {
+    m_likesSnapshotPending = false;
     m_loadingTracks = false;
     emit loadingChanged(false);
     return;
   }
 
-  connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+  connect(reply, &QNetworkReply::finished, this, [this, reply, epoch]() {
+    if (epoch != m_ratingEpoch) { reply->deleteLater(); return; }
+    m_likesSnapshotPending = false;
+    const auto changes = std::exchange(m_likeChangesDuringLoad, QHash<QString, bool>{});
     const QByteArray data = boundedReadAll(reply);
 
     if (boundedReplyError(reply) != QNetworkReply::NoError) {
@@ -122,14 +162,23 @@ void LikesService::loadLikedTracks(const QString &uid) {
       emit errorOccurred(QStringLiteral("Некорректная структура списка лайков"));
       return;
     }
-    const QStringList trackIds =
+    QStringList trackIds =
         collectTrackIds(library.value(QStringLiteral("tracks")).toArray());
 
-    // Заменяем кэш понравившихся треков только после успешного
-    // разбора ответа сервера.
+    // Apply acknowledged changes that completed while this snapshot was in flight.
+    // Preserve the server's ordering for the unchanged part of the list.
     m_likedTrackIds.clear();
-    for (const QString &trackId : trackIds)
-      m_likedTrackIds.insert(trackId);
+    for (const QString &trackId : trackIds) m_likedTrackIds.insert(trackId);
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+      if (it.value()) {
+        if (!m_likedTrackIds.contains(it.key())) trackIds.prepend(it.key());
+        m_likedTrackIds.insert(it.key());
+      } else {
+        m_likedTrackIds.remove(it.key());
+        trackIds.removeAll(it.key());
+      }
+    }
+    emit likesLoaded();
     reply->deleteLater();
 
     if (trackIds.isEmpty()) {
@@ -326,16 +375,22 @@ void LikesService::loadDislikedTracks(const QString &uid) {
     m_dislikedTrackIds.clear();
     ++m_dislikesRevision;
   }
-  const auto revision = m_dislikesRevision;
+  const auto revision = ++m_dislikesRevision;
+  const auto epoch = m_ratingEpoch;
+  m_dislikesSnapshotPending = true;
+  m_dislikeChangesDuringLoad.clear();
   const QString path = QStringLiteral("/users/%1/dislikes/tracks").arg(userId);
   QNetworkReply *reply = m_yandexClient->get(path);
 
   if (reply == nullptr) {
+    m_dislikesSnapshotPending = false;
     return;
   }
 
-  connect(reply, &QNetworkReply::finished, this, [this, reply, userId, revision]() {
-    if (userId != m_dislikesUid || revision != m_dislikesRevision) { reply->deleteLater(); return; }
+  connect(reply, &QNetworkReply::finished, this, [this, reply, userId, revision, epoch]() {
+    if (epoch != m_ratingEpoch || userId != m_dislikesUid || revision != m_dislikesRevision) { reply->deleteLater(); return; }
+    m_dislikesSnapshotPending = false;
+    const auto changes = std::exchange(m_dislikeChangesDuringLoad, QHash<QString, bool>{});
     const QByteArray data = boundedReadAll(reply);
 
     // Дизлайки — только состояние кнопок, поэтому неудачу не показываем:
@@ -362,6 +417,10 @@ void LikesService::loadDislikedTracks(const QString &uid) {
     m_dislikedTrackIds.clear();
     for (const QString &trackId : trackIds)
       m_dislikedTrackIds.insert(trackId);
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+      if (it.value()) m_dislikedTrackIds.insert(it.key());
+      else m_dislikedTrackIds.remove(it.key());
+    }
     reply->deleteLater();
     emit dislikesLoaded();
   });
@@ -372,33 +431,37 @@ void LikesService::loadTracksByIds(const QStringList &trackIds) {
   // Используем одноразовые соединения — каждый загрузчик создаёт
   // новый запрос.
 
+  const auto epoch = m_ratingEpoch;
   auto tracksConnection = std::make_shared<QMetaObject::Connection>();
+  auto errorConnection = std::make_shared<QMetaObject::Connection>();
 
   *tracksConnection = connect(
       m_yandexClient, &YandexClient::tracksReceived, this,
-      [this, tracksConnection](const QList<Track> &tracks) {
+      [this, epoch, tracksConnection, errorConnection](const QList<Track> &tracks) {
         disconnect(*tracksConnection);
-        QList<Track> likedTracks = tracks;
-
-        for (Track &track : likedTracks)
+        disconnect(*errorConnection);
+        if (epoch != m_ratingEpoch) return;
+        QList<Track> likedTracks;
+        for (Track track : tracks) {
+          if (!m_likedTrackIds.contains(track.id)) continue;
           track.liked = true;
+          likedTracks.append(track);
+        }
         m_loadingTracks = false;
         emit loadingChanged(false);
         emit tracksReceived(likedTracks);
-      },
-      Qt::SingleShotConnection);
-
-  auto errorConnection = std::make_shared<QMetaObject::Connection>();
+      }, Qt::SingleShotConnection);
 
   *errorConnection = connect(
       m_yandexClient, &YandexClient::requestError, this,
-      [this, errorConnection](const QString &message) {
+      [this, epoch, tracksConnection, errorConnection](const QString &message) {
+        disconnect(*tracksConnection);
         disconnect(*errorConnection);
+        if (epoch != m_ratingEpoch) return;
         m_loadingTracks = false;
         emit loadingChanged(false);
         emit errorOccurred(message);
-      },
-      Qt::SingleShotConnection);
+      }, Qt::SingleShotConnection);
 
   m_yandexClient->getTracks(trackIds);
 }
@@ -455,36 +518,34 @@ void LikesService::changeLike(const QString &uid, const QString &trackId, bool l
     return;
   }
 
+  if (m_ratingRequests.contains(id)) return;
+  const auto epoch = m_ratingEpoch;
   const QString path = liked ? QStringLiteral("/users/%1/likes/tracks/add-multiple").arg(userId)
                               : QStringLiteral("/users/%1/likes/tracks/remove").arg(userId);
   QUrlQuery body;
   body.addQueryItem(QStringLiteral("track-ids"), id);
   QNetworkReply *reply = m_yandexClient->postForm(path, body);
   if (reply == nullptr) return;
-
-  connect(reply, &QNetworkReply::finished, this, [this, reply, id, liked]() {
-    const QByteArray data = boundedReadAll(reply);
-
-    if (boundedReplyError(reply) != QNetworkReply::NoError) {
-      const QString error = reply->errorString();
+  m_ratingRequests.insert(id);
+  QTimer::singleShot(15000, reply, [reply]() { if (reply->isRunning()) reply->abort(); });
+  const auto finish = [this, reply, id, liked, epoch]() {
+    if (epoch != m_ratingEpoch) { reply->deleteLater(); return; }
+    m_ratingRequests.remove(id);
+    const auto body = boundedSuccessfulBody(reply);
+    if (!body || !DislikeConfirmation::accepted(*body)) {
       reply->deleteLater();
-      emit errorOccurred(error);
+      emit errorOccurred(QStringLiteral("Ответ сервера не подтверждает лайк"));
       return;
     }
-
-    if (liked)
-      m_likedTrackIds.insert(id);
-    else
-      m_likedTrackIds.remove(id);
-
-    // Лайк и дизлайк взаимоисключающие: сервер снимает дизлайк сам,
-    // повторяем это в локальном состоянии.
-    const bool hadDislike = liked && m_dislikedTrackIds.remove(id);
+    rememberLikeChange(id, liked);
+    const bool hadDislike = liked && m_dislikedTrackIds.contains(id);
+    if (liked) rememberDislikeChange(id, false);
     reply->deleteLater();
     emit likeChanged(id, liked);
-
     if (hadDislike) emit dislikeChanged(id, false);
-  });
+  };
+  connect(reply, &QNetworkReply::finished, this, finish);
+  if (reply->isFinished()) finish();
 }
 
 void LikesService::changeDislike(const QString &uid, const QString &trackId, bool disliked) {
@@ -521,6 +582,8 @@ void LikesService::changeDislike(const QString &uid, const QString &trackId, boo
     m_dislikedTrackIds.clear();
     ++m_dislikesRevision;
   }
+  if (m_ratingRequests.contains(id)) { fail(); return; }
+  const auto epoch = m_ratingEpoch;
   const QString path = disliked
                            ? QStringLiteral("/users/%1/dislikes/tracks/add-multiple").arg(userId)
                            : QStringLiteral("/users/%1/dislikes/tracks/remove").arg(userId);
@@ -528,10 +591,12 @@ void LikesService::changeDislike(const QString &uid, const QString &trackId, boo
   body.addQueryItem(QStringLiteral("track-ids"), id);
   QNetworkReply *reply = m_yandexClient->postForm(path, body);
   if (reply == nullptr) { fail(); return; }
+  m_ratingRequests.insert(id);
   QTimer::singleShot(15000, reply, [reply]() { if (reply->isRunning()) reply->abort(); });
 
-  const auto finish = [this, reply, id, disliked, userId]() {
-    if (userId != m_dislikesUid) { reply->deleteLater(); return; }
+  const auto finish = [this, reply, id, disliked, userId, epoch]() {
+    if (epoch != m_ratingEpoch || userId != m_dislikesUid) { reply->deleteLater(); return; }
+    m_ratingRequests.remove(id);
     const auto body = boundedSuccessfulBody(reply);
     if (!body || !DislikeConfirmation::accepted(*body)) {
       reply->deleteLater();
@@ -539,13 +604,9 @@ void LikesService::changeDislike(const QString &uid, const QString &trackId, boo
       emit dislikeRequestFinished(userId, id, disliked, false);
       return;
     }
-    ++m_dislikesRevision;
-    if (disliked)
-      m_dislikedTrackIds.insert(id);
-    else
-      m_dislikedTrackIds.remove(id);
-
-    const bool hadLike = disliked && m_likedTrackIds.remove(id);
+    rememberDislikeChange(id, disliked);
+    const bool hadLike = disliked && m_likedTrackIds.contains(id);
+    if (disliked) rememberLikeChange(id, false);
     reply->deleteLater();
     emit dislikeChanged(id, disliked);
     emit dislikeRequestFinished(userId, id, disliked, true);

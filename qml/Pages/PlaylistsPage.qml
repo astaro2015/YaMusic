@@ -4,6 +4,7 @@ import YaMusic 1.0
 
 Item {
     id: root
+    readonly property bool fillHeight: false
 
     property var controller: null
 
@@ -75,7 +76,7 @@ Item {
                 Grid {
                     width: parent.width
 
-                    columns: Math.max(1, Math.floor(width / 180))
+                    columns: Math.max(1, Math.floor((width + columnSpacing) / (180 + columnSpacing)))
                     rowSpacing: 16
                     columnSpacing: 12
 

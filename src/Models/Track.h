@@ -2,6 +2,7 @@
 
 #include "../Player/LoudnessNormalization.h"
 #include <QList>
+#include <QDateTime>
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
@@ -43,6 +44,9 @@ struct Track {
   bool available = true;
   Playback::NormalizationInfo normalization;
   QString localPath; // Only locally selected files; never serialize to Music API.
+  QString localCuePath; // UI-only path of the cue sheet, never a server identifier.
+  qint64 cueStartFrame = -1, cueEndFrame = -1; // 75 CD frames/sec; -1 end = EOF.
+  QDateTime publicationDate; // Optional podcast episode metadata from pubDate.
   bool isLocal() const { return !localPath.isEmpty(); }
 };
 

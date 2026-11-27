@@ -31,6 +31,9 @@ Popup {
         spacing: 12
 
         Label {
+            id: pickerHeading
+            width: parent.width
+            elide: Text.ElideRight
             text: "Добавить в плейлист"
             color: AppTheme.textPrimary
             font.pixelSize: 18
@@ -39,7 +42,7 @@ Popup {
 
         ListView {
             width: parent.width
-            height: parent.height - 40
+            height: Math.max(0, parent.height - pickerHeading.height - parent.spacing)
 
             clip: true
             spacing: 6

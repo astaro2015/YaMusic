@@ -12,6 +12,10 @@ QUrl AppController::localMusicFolder() const {
   return QUrl::fromLocalFile(!music.isEmpty() && QDir(music).exists() ? music : QDir::homePath());
 }
 
+QUrl AppController::normalizedLocalMusicFolder(const QUrl &folder) const {
+  return LocalMusic::normalizedFolder(folder);
+}
+
 void AppController::rememberLocalMusicFolder(const QUrl &folder) {
   if (LocalMusic::localUrl(folder) && QDir(folder.toLocalFile()).exists())
     QSettings().setValue(QStringLiteral("localMusic/folder"), folder);
@@ -19,10 +23,32 @@ void AppController::rememberLocalMusicFolder(const QUrl &folder) {
 
 void AppController::playLocalFiles(const QUrl &folder, const QStringList &paths, int index) {
   const auto selection = LocalMusic::makeSelection(folder, paths, index);
-  if (selection.index < 0) { emit statusChanged(tr("Локальный файл недоступен или папка слишком большая")); return; }
+  if (selection.index < 0) { emit statusChanged(selection.error.isEmpty()?tr("Локальный файл недоступен или папка слишком большая"):selection.error); return; }
+  if(selection.tracks.at(selection.index).cueStartFrame>=0 && !m_playerService->nativeOutput()) {
+    emit statusChanged(tr("CUE: выберите WASAPI Exclusive или ASIO в настройках звука. Shared пока не поддерживает границы дорожек.")); return;
+  }
   // Stop/report the old online track before replacing its queue.
   m_playbackController->stop();
   m_playbackController->playFromSource(selection.tracks, selection.index, tr("Локальная музыка"), QStringLiteral("local"));
+}
+
+QVariantMap AppController::localCueTracks(const QUrl &folder,const QString &path) const {
+  const auto selection=LocalMusic::makeSelection(folder,QStringList{path},0);
+  QVariantList rows;
+  if(selection.index<0 || selection.tracks.at(0).cueStartFrame<0)
+    return {{"error",selection.error.isEmpty()?tr("CUE недоступен"):selection.error},{"tracks",rows}};
+  for(const auto &track:selection.tracks)
+    rows.append(QVariantMap{{"key",track.id},{"title",track.title},{"artist",track.artists.isEmpty()?QString():track.artists.first().name},{"durationMs",track.durationMs}});
+  return {{"error",QString()},{"tracks",rows}};
+}
+void AppController::playLocalCueTrack(const QUrl &folder,const QString &path,int index,const QString &expectedKey) {
+  const auto selection=LocalMusic::makeSelection(folder,QStringList{path},0);
+  if(selection.index<0||index<0||index>=selection.tracks.size()||selection.tracks.at(index).cueStartFrame<0||selection.tracks.at(index).id!=expectedKey){
+    emit statusChanged(tr("CUE изменился или недоступен. Откройте его заново."));return;
+  }
+  if(!m_playerService->nativeOutput()){emit statusChanged(tr("CUE: выберите WASAPI Exclusive или ASIO в настройках звука. Shared пока не поддерживает границы дорожек."));return;}
+  m_playbackController->stop();
+  m_playbackController->playFromSource(selection.tracks,index,tr("Локальный CUE"),QStringLiteral("local"));
 }
 
 

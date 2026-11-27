@@ -4,6 +4,7 @@ import YaMusic 1.0
 
 Item {
     id: root
+    readonly property bool fillHeight: false
 
     property var controller
 
@@ -21,6 +22,8 @@ Item {
         root.albumController.albumModel !== null && root.albumController.albumModel !== undefined
             ? root.albumController.albumModel
             : null
+
+    readonly property bool podcast: root.albumController !== null && root.albumController.currentAlbumPodcast === true
 
     readonly property bool loading:
         root.albumController !== null && root.albumController.loading === true
@@ -161,7 +164,7 @@ Item {
                     spacing: 8
 
                     Label {
-                        text: qsTr("АЛЬБОМ")
+                        text: root.podcast ? qsTr("ПОДКАСТ") : qsTr("АЛЬБОМ")
                         color: AppTheme.textMuted
                         font.pixelSize: 12
                         font.bold: true
@@ -220,7 +223,7 @@ Item {
                     }
 
                     Label {
-                        text: root.trackCount > 0
+                        text: root.podcast ? qsTr("Выпусков: %1").arg(root.trackCount) : root.trackCount > 0
                             ? root.trackCount +
                               (root.trackCount === 1 ? qsTr(" трек") : qsTr(" трека"))
                             : qsTr("Нет треков")
@@ -331,7 +334,7 @@ Item {
                     width: parent.width
                     height: 26
 
-                    text: qsTr("Треки")
+                    text: root.podcast ? qsTr("Выпуски") : qsTr("Треки")
 
                     color: AppTheme.textPrimary
                     font.pixelSize: 22
@@ -340,8 +343,10 @@ Item {
                     verticalAlignment: Text.AlignVCenter
                 }
 
-                ListView {
+                FollowTrackList {
                     id: tracksView
+                    objectName: "albumTrackList"
+                    controller: root.controller
 
                     width: parent.width
 
@@ -379,7 +384,7 @@ Item {
                         albumId: model.albumId
                         coverUri: model.coverUri
                         durationMs: model.durationMs
-                        liked: model.liked
+                        publicationDate: root.podcast ? String(model.publicationDate || "") : ""
                         showLike: true
                         showDislike: true
                         showAdd: true
@@ -420,7 +425,7 @@ Item {
                         Label {
                             anchors.centerIn: parent
 
-                            text: qsTr("Треки не найдены")
+                            text: root.podcast ? qsTr("Выпуски не найдены") : qsTr("Треки не найдены")
                             color: AppTheme.textMuted
                             font.pixelSize: 14
                         }

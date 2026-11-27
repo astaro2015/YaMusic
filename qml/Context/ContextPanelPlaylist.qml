@@ -24,6 +24,7 @@ Item {
             spacing: 14
 
             Label {
+                id: contextHeading
                 width: parent.width
 
                 text: qsTr("Похожие плейлисты")
@@ -36,7 +37,7 @@ Item {
                 id: playlistList
 
                 width: parent.width
-                height: parent.height - y
+                height: Math.max(0, parent.height - contextHeading.height - parent.spacing)
 
                 spacing: 6
                 clip: true

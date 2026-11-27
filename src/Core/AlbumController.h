@@ -23,6 +23,8 @@ class AlbumController final : public QObject {
 
   Q_PROPERTY(QString albumId READ albumId NOTIFY albumChanged)
 
+  Q_PROPERTY(bool currentAlbumPodcast READ isPodcast NOTIFY albumChanged)
+
   Q_PROPERTY(QString currentAlbumTitle READ albumTitle NOTIFY albumChanged)
 
   Q_PROPERTY(QString currentAlbumCoverUri READ albumCoverUri NOTIFY albumChanged)
@@ -64,6 +66,7 @@ public:
   int albumTrackCount() const;
 
   bool isPlayable() const;
+  bool isPodcast() const { return m_albumModel && m_albumModel->type() == "podcast"; }
 
   QString externalText() const;
 

@@ -220,6 +220,7 @@ Item {
 
     Row {
         id: mainRow
+        objectName: "expandedMainRow"
 
         anchors.left: parent.left
         anchors.right: parent.right
@@ -234,8 +235,9 @@ Item {
 
         Item {
             id: playerPanel
+            objectName: "expandedPlayerPanel"
 
-            width: mainRow.width * 0.58
+            width: Math.max(0, (mainRow.width - mainRow.spacing) * 0.58)
             height: mainRow.height
 
             Image {
@@ -244,7 +246,9 @@ Item {
                 anchors.top: parent.top
                 anchors.horizontalCenter: parent.horizontalCenter
 
-                width: Math.min(440, parent.width * 0.62, parent.height * 0.58)
+                width: Math.max(0, Math.min(440, parent.width * 0.62,
+                    parent.height - trackInfo.implicitHeight - 18 - 14 - progressArea.height
+                    - 14 - controls.height - 16 - downloadRow.height - 8))
                 height: width
 
                 fillMode: Image.PreserveAspectCrop
@@ -282,6 +286,7 @@ Item {
 
             Column {
                 id: trackInfo
+                objectName: "expandedTrackInfo"
 
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -358,6 +363,7 @@ Item {
 
                 EntityLink {
                     anchors.horizontalCenter: parent.horizontalCenter
+                    width: Math.min(implicitWidth, trackInfo.width)
 
                     text: root.hasTrack
                         ? String(root.controller.currentTrackAlbumTitle || "")
@@ -400,13 +406,14 @@ Item {
 
             Item {
                 id: progressArea
+                objectName: "expandedProgressArea"
 
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: trackInfo.bottom
                 anchors.topMargin: 14
 
-                height: 30
+                height: 38
 
                 Rectangle {
                     id: progressBackground
@@ -488,6 +495,7 @@ Item {
 
             Row {
                 id: controls
+                objectName: "expandedControls"
 
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: progressArea.bottom
@@ -664,6 +672,7 @@ Item {
 
             Row {
                 id: downloadRow
+                objectName: "expandedDownloadRow"
 
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: controls.bottom
@@ -738,8 +747,9 @@ Item {
 
         Item {
             id: queuePanel
+            objectName: "expandedQueuePanel"
 
-            width: mainRow.width * 0.42
+            width: Math.max(0, mainRow.width - playerPanel.width - mainRow.spacing)
             height: mainRow.height
 
             Text {

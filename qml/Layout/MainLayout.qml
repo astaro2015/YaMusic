@@ -4,6 +4,7 @@ import YaMusic 1.0
 
 Item {
     id: root
+    clip: true
 
     property var controller
     property var authController
@@ -25,16 +26,17 @@ Item {
         navigationController.navigationStack.length > 0 &&
         navigationController.currentPageType !== "section"
 
-    readonly property bool contextPanelVisible:
+    readonly property bool contextPanelVisible: root.width >= 1320 && (
         root.currentPageType === "artist" ||
         root.currentPageType === "album" ||
-        root.currentPageType === "playlist"
+        root.currentPageType === "playlist")
 
     readonly property string contextType:
         navigationController.contextTypeForCurrentPage()
 
     NavigationController {
         id: navigationController
+        objectName: "pageNavigation"
         controller: root.controller
     }
 
@@ -96,52 +98,51 @@ Item {
 
             Flickable {
                 id: contentScrollView
+                objectName: "pageViewport"
+                readonly property bool trackFollowViewport: !pageOwnsScroll
 
                 anchors.fill: parent
                 anchors.topMargin: 8
+                anchors.bottomMargin: 8
                 anchors.leftMargin: 28
                 anchors.rightMargin: 28
 
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
 
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: ScrollBar { policy: contentScrollView.pageOwnsScroll ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded }
 
+                readonly property bool pageOwnsScroll: !!pageLoader.item && pageLoader.item.fillHeight === true
+                interactive: !pageOwnsScroll
+                onPageOwnsScrollChanged: contentY = 0
                 contentWidth: width
-                contentHeight: Math.max(
-                    pageLoader.height + bottomContentSpacer.height,
-                    height
-                )
+                contentHeight: pageOwnsScroll ? height : Math.max(
+                    pageLoader.height + bottomContentSpacer.height, height)
 
                 Loader {
                     id: pageLoader
+                    objectName: "pageLoader"
 
                     width: contentScrollView.width
+                    clip: true
 
                     // Страницы, которым нужна вся высота области просмотра,
                     // берут её отсюда: считать её из item.implicitHeight нельзя —
                     // страница сама тянется за родителем и получается цикл,
                     // из-за которого высота схлопывается в ноль.
                     height: item && item.fillHeight !== true
-                        ? item.implicitHeight
+                        ? Math.max(0, item.implicitHeight)
                         : contentScrollView.height
 
-                    // Ширина именно биндингом: при разворачивании окна
-                    // страница должна переехать вместе с ней.
-                    onLoaded: {
-                        if (item) {
-                            item.width = Qt.binding(function() {
-                                return pageLoader.width
-                            })
-                        }
-                    }
+                    // Loader owns both dimensions; it resizes the loaded item.
+                    onLoaded: contentScrollView.contentY = 0
                 }
 
                 Item {
                     id: bottomContentSpacer
 
                     width: contentScrollView.width
-                    height: 40
+                    height: contentScrollView.pageOwnsScroll ? 0 : 40
                     y: pageLoader.height
                 }
             }
@@ -158,6 +159,8 @@ Item {
 
             width: root.contextPanelVisible ? root.contextPanelWidth : 0
             height: parent.height
+            visible: root.contextPanelVisible
+            clip: true
 
             contextType: root.contextType
             controller: root.controller
@@ -168,6 +171,9 @@ Item {
         target: navigationController
 
         function onPageLoadRequested(source, properties) {
+            // Auth is a page input, not a global lookup.
+            if (source.endsWith("/SettingsPage.qml"))
+                properties.authController = root.authController
             pageLoader.setSource(source, properties)
         }
     }

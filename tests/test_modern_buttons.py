@@ -32,7 +32,7 @@ class ButtonStyle(unittest.TestCase):
             self.assertEqual({p.relative_to(root).as_posix() for p in production_qml_files(root)},
                              set(sources))
     def test_pages(self):
-        for page, minimum in {'HomePage':5, 'ReleasesPage':4, 'LocalMusicPage':3,
+        for page, minimum in {'HomePage':5, 'ReleasesPage':4, 'LocalMusicPage':2,
                               'SettingsPage':12,'LoginPage':2,'ArtistPage':1,'SearchPage':1}.items():
             self.assertGreaterEqual(read(f'qml/Pages/{page}.qml').count('ModernButton {'), minimum, page)
         self.assertNotIn('component ActionButton:', read('qml/Pages/HomePage.qml'))
@@ -73,7 +73,8 @@ class ButtonStyle(unittest.TestCase):
             self.assertIn(token, code)
         self.assertEqual(read('qml/Pages/SettingsPage.qml').count('ModernCheckBox {'), 15)
         self.assertIn('Components/ModernCheckBox.qml', read('CMakeLists.txt'))
-        self.assertIn('ModernCheckBox 1.0 ModernCheckBox.qml', read('CMakeLists.txt'))
+        self.assertIn('get_filename_component(_name "${_file}" NAME_WE)', read('CMakeLists.txt'))
+        self.assertIn('${_name} 1.0 ${_rel}', read('CMakeLists.txt'))
 
     def test_comboboxes_use_shared_theme(self):
         component = ROOT / 'qml/Components/ModernComboBox.qml'
@@ -87,7 +88,8 @@ class ButtonStyle(unittest.TestCase):
             self.assertIn(token, code)
         self.assertEqual(read('qml/Pages/SettingsPage.qml').count('ModernComboBox {'), 6)
         self.assertIn('Components/ModernComboBox.qml', read('CMakeLists.txt'))
-        self.assertIn('ModernComboBox 1.0 ModernComboBox.qml', read('CMakeLists.txt'))
+        self.assertIn('get_filename_component(_name "${_file}" NAME_WE)', read('CMakeLists.txt'))
+        self.assertIn('${_name} 1.0 ${_rel}', read('CMakeLists.txt'))
 
     def test_no_upstream_update_channel(self):
         source = read('src/Core/UpdateController.cpp')

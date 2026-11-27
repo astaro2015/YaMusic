@@ -460,6 +460,14 @@ void PlayerService::playUrl(const QString &url) {
   playOnActiveVoice(url, nullptr);
 }
 
+void PlayerService::playLocalCue(const QString &path,qint64 startFrame,qint64 endFrame) {
+  if(!nativeOutput()){emit errorOccurred(tr("CUE пока поддерживается в WASAPI Exclusive и ASIO; Shared не переключается автоматически"));return;}
+  if(startFrame<0||startFrame>=6480000||endFrame< -1||endFrame>6480000||(endFrame>=0&&endFrame<=startFrame)||!QFileInfo(path).isFile()){
+    nativeFailure(tr("Некорректный диапазон CUE"));return;
+  }
+  beginNativeFile(path,startFrame,endFrame);
+}
+
 void PlayerService::playDevice(QIODevice *device) {
   if (!device) return;
   if(nativeOutput()){nativeFailure(tr("Прямой вывод ожидает полную загрузку файла"));return;}
@@ -978,7 +986,7 @@ void PlayerService::stopNativeProcess(bool releaseSource){
   if(m_nativeProcess.state()!=QProcess::NotRunning)m_nativeProcess.kill();
   m_listeningActive=false;
   if(releaseSource){
-    m_nativePath.clear();m_nativeStatus.clear();m_nativeWarningForSource=false;m_nativeWarningPlayed=false;m_nativeWarningPending=false;
+    m_nativePath.clear();m_nativeCueStart=-1;m_nativeCueEnd=-1;m_nativeStatus.clear();m_nativeWarningForSource=false;m_nativeWarningPlayed=false;m_nativeWarningPending=false;
     if(m_nativeTemp)m_nativeRetired.push_back(std::move(m_nativeTemp));
     if(m_nativeProcess.state()==QProcess::NotRunning)m_nativeRetired.clear();
   }
@@ -986,10 +994,11 @@ void PlayerService::stopNativeProcess(bool releaseSource){
 void PlayerService::nativeFailure(const QString &message){
   stopNativeProcess(false);m_nativePhase=NativePhase::Error;m_nativeStatus=message;logNative("OUTPUT_ERROR "+message);emit audioOutputsChanged();emit playingChanged();emit errorOccurred(message);
 }
-void PlayerService::beginNativeFile(const QString &path){
+void PlayerService::beginNativeFile(const QString &path,qint64 startFrame,qint64 endFrame){
   const bool warning=m_nativeWarningPending;
   stopNativeProcess(true);
   m_nativeWarningForSource=warning;m_nativeWarningPlayed=false;
+  m_nativeCueStart=startFrame;m_nativeCueEnd=endFrame;
   publishNativeFile(path,true);
 }
 void PlayerService::publishNativeFile(const QString &path,bool start){
@@ -1051,12 +1060,15 @@ void PlayerService::startNativeProcess(){
   m_nativeClockBucket=0;m_nativeLastUnderrunLogMs=-1;m_nativeLoggedMissing=0;m_nativeLoggedHost=0;
   m_nativePreparationDeadline.stop();
   m_nativePhase=NativePhase::Starting;
-  m_nativeWatchdog.start(30000);
+  // A CUE seek may decode the prefix of a large album. The worker stays cancellable.
+  m_nativeWatchdog.start(m_nativeCueStart>=0?120000:30000);
   for(const auto &item:m_nativeOutputs){const auto row=item.toMap();if(row.value("id").toString()==m_preferredOutputId){logNative("OUTPUT_REQUEST "+row.value("title").toString());break;}}
   if(wasapiExclusiveOutput())logNative(QString("OUTPUT_OPTIONS timing=%1 pcm=%2 requested_latency_ms=%3")
       .arg(m_exclusiveOptions.polling?"polling":"event").arg(m_exclusiveOptions.pcm).arg(m_exclusiveOptions.latency));
-  m_nativeProcess.start(nativeHelperPath(),{"--play",m_preferredOutputId,m_nativePath,QString::number(m_nativePosition),m_nativeWarningForSource&&!m_nativeWarningPlayed?"warning":"music",
-      m_exclusiveOptions.polling?"polling":"event",QString::number(m_exclusiveOptions.pcm),QString::number(m_exclusiveOptions.latency)});
+  QStringList args={"--play",m_preferredOutputId,m_nativePath,QString::number(m_nativePosition),m_nativeWarningForSource&&!m_nativeWarningPlayed?"warning":"music",
+      m_exclusiveOptions.polling?"polling":"event",QString::number(m_exclusiveOptions.pcm),QString::number(m_exclusiveOptions.latency)};
+  if(m_nativeCueStart>=0)args<<QString::number(m_nativeCueStart)<<QString::number(m_nativeCueEnd);
+  m_nativeProcess.start(nativeHelperPath(),args);
 }
 void PlayerService::readNativeMessages(){
   if(!NativeAudio::acceptsEvents(m_nativePhase)) return;
@@ -1097,7 +1109,7 @@ void PlayerService::readNativeMessages(){
           m_nativeStatus+=tr("; WASAPI: %1 Гц · %2 значащих / %3 бит").arg(ar).arg(av).arg(ab);
         else m_nativeStatus+=tr("; фактический формат WASAPI не подтверждён");
       }
-      m_nativeStatus+=format=="float" ? tr("; lossy PCM, не Lossless") : tr("; Bit-perfect до ЦАП не измерен");
+      m_nativeStatus+=format=="float" ? tr("; Float32, Bit-perfect до ЦАП не измерен") : tr("; Bit-perfect до ЦАП не измерен");
       logNative(QStringLiteral("OUTPUT_STARTED ")+m_nativeStatus+QString("; requested valid bits=%1; driver_latency_ms=%2; ring_frames=%3; prefill_frames=%4")
         .arg(o.value("requestedValidBits").toInt()).arg(o.value("driverLatencyMs").toDouble(),0,'f',3)
         .arg(o.value("ringFrames").toInt()).arg(o.value("prefillFrames").toInt()));

@@ -152,6 +152,7 @@ Item {
             }
 
             Flow {
+                id: historyFlow
                 Layout.fillWidth: true
                 spacing: 8
                 visible: root.history.length > 0
@@ -164,7 +165,7 @@ Item {
 
                         required property string modelData
 
-                        width: historyChipLabel.implicitWidth + 24
+                        width: Math.min(historyFlow.width, historyChipLabel.implicitWidth + 24)
                         height: 32
                         radius: 16
 
@@ -179,6 +180,9 @@ Item {
                             id: historyChipLabel
 
                             anchors.centerIn: parent
+                            width: Math.max(0, parent.width - 24)
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
                             text: historyChip.modelData
                             color: AppTheme.textPrimary
                             font.pixelSize: 13
@@ -236,10 +240,12 @@ Item {
             color: AppTheme.backgroundPrimary
 
             Column {
+                id: searchResults
                 anchors.fill: parent
                 spacing: 8
 
                 Rectangle {
+                    id: resultTabs
                     width: parent.width
                     height: 36
                     color: AppTheme.backgroundPrimary
@@ -291,10 +297,12 @@ Item {
 
                 Item {
                     width: parent.width
-                    height: parent.height - 44
+                    height: Math.max(0, searchResults.height - resultTabs.height - searchResults.spacing)
 
-                    ListView {
+                    FollowTrackList {
                         id: tracksView
+                        objectName: "searchTrackList"
+                        controller: root.controller
 
                         visible: tabBar.currentIndex === 0
                         anchors.fill: parent

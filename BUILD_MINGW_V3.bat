@@ -78,6 +78,9 @@ python tests/test_modern_buttons.py
 python tests/test_icon_concept_a.py
 python tests/test_player_surfaces.py
 python tests/test_ui_audit.py
+python tests/test_podcast_catalog.py
+python tests/test_local_formats.py
+python tests/test_build_tree_guard.py
 # MinGW compatibility fixes are now part of the source tree.
 src="$PWD"
 build="$src/build-mingw-ucrt64"
@@ -87,21 +90,10 @@ stage="$src/portable-mingw.staging"
 unset Qt6_DIR QTDIR QT_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH CMAKE_PREFIX_PATH CC CXX CFLAGS CXXFLAGS LDFLAGS PKG_CONFIG_PATH PKG_CONFIG_LIBDIR CMAKE_TOOLCHAIN_FILE
 export PKG_CONFIG_PATH=/ucrt64/lib/pkgconfig:/ucrt64/share/pkgconfig
 qtroot=$(cygpath -m /ucrt64)
-# Keep a separate build directory from Visual Studio and official presets.
-fresh=()
-if [[ -f "$build/CMakeCache.txt" && ! -f "$build/.yamusic-0171" ]]; then
-  echo '[INFO] Resetting CMake cache for new Windows icon resources.'
-  fresh=(--fresh)
-fi
-if [[ -f "$build/CMakeCache.txt" ]]; then
-  cached_src=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$build/CMakeCache.txt" | tr -d '\r')
-  current_src=$(cygpath -m "$src")
-  if [[ "${cached_src,,}" != "${current_src,,}" ]]; then
-    echo '[INFO] Project moved. Resetting CMake cache.'
-    fresh=(--fresh)
-  fi
-fi
-cmake "${fresh[@]}" -S "$src" -B "$build" -G Ninja \
+# ZIP extraction can preserve old source timestamps. Reuse build objects only
+# when the source content and installed package versions are identical.
+python scripts/build_tree_guard.py "$(pacman -Q "${packages[@]}")"
+cmake -S "$src" -B "$build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_COMPILER="$qtroot/bin/g++.exe" \
   -DCMAKE_PREFIX_PATH="$qtroot" \
@@ -109,7 +101,6 @@ cmake "${fresh[@]}" -S "$src" -B "$build" -G Ninja \
   -DBUILD_WITH_QT_DEPLOYMENT=OFF \
   -DYAMUSIC_PORTABLE_LAUNCHER=ON \
   -DYAMUSIC_NATIVE_AUDIO=ON
-touch "$build/.yamusic-0171"
 jobs=$(nproc)
 ((jobs <= 4)) || jobs=4
 cmake --build "$build" --parallel "$jobs"

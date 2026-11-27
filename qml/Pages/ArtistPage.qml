@@ -4,6 +4,7 @@ import YaMusic 1.0
 
 Item {
     id: root
+    readonly property bool fillHeight: false
 
     property var controller
 
@@ -109,7 +110,7 @@ Item {
 
         Rectangle {
             width: parent.width
-            height: 260
+            height: Math.max(260, artistInfo.implicitHeight + 40)
 
             radius: 14
             color: AppTheme.panel
@@ -124,6 +125,7 @@ Item {
 
                 Item {
                     id: artistArtwork
+                    anchors.verticalCenter: parent.verticalCenter
 
                     width: 220
                     height: 220
@@ -177,6 +179,7 @@ Item {
 
                 // Информация
                 Column {
+                    id: artistInfo
                     width: parent.width - artistArtwork.width - parent.spacing
 
                     anchors.verticalCenter: parent.verticalCenter
@@ -312,17 +315,19 @@ Item {
             }
         }
 
-        Row {
+        Grid {
             id: tracksAndReleaseRow
 
             width: parent.width
             spacing: 20
+            columns: width >= 820 && newReleasePanel.visible ? 2 : 1
 
             Rectangle {
                 id: tracksPanel
 
-                width: Math.max(0, (parent.width - parent.spacing) * 0.68)
-                height: 76 + Math.min(artistTracksView.count, 4) * 68
+                width: parent.columns === 2 ? Math.max(0, (parent.width - parent.spacing) * 0.68) : parent.width
+                height: Math.max(76 + Math.min(artistTracksView.count, 4) * 68,
+                    parent.columns === 2 && newReleasePanel.visible ? newReleasePanel.implicitHeight : 0)
 
                 radius: 12
                 color: AppTheme.panel
@@ -347,8 +352,10 @@ Item {
                         font.bold: true
                     }
 
-                    ListView {
+                    FollowTrackList {
                         id: artistTracksView
+                        objectName: "artistTracksView"
+                        controller: root.controller
 
                         width: parent.width
                         height: Math.max(Math.min(count, 4) * 68, 1)
@@ -401,8 +408,9 @@ Item {
             Rectangle {
                 id: newReleasePanel
 
-                width: Math.max(0, (parent.width - parent.spacing) * 0.32)
-                height: tracksPanel.height
+                width: parent.columns === 2 ? Math.max(0, (parent.width - parent.spacing) * 0.32) : parent.width
+                implicitHeight: releaseContent.implicitHeight + 28
+                height: parent.columns === 2 ? tracksPanel.height : implicitHeight
 
                 radius: 12
                 color: releaseMouseArea.containsMouse ? AppTheme.panelHover : AppTheme.panel
@@ -413,7 +421,10 @@ Item {
                 visible: root.newReleaseTitle.length > 0
 
                 Column {
-                    anchors.fill: parent
+                    id: releaseContent
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
                     anchors.margins: 14
 
                     spacing: 12
@@ -525,7 +536,7 @@ Item {
 
             // Высота синхронизирована с cellHeight GridView
             height: root.albumsModel !== null
-                ? 78 + Math.max(Math.ceil(albumsView.count / 5) * 180, 1)
+                ? 78 + Math.max(Math.ceil(albumsView.count / albumsView.columns) * albumsView.cellHeight, 1)
                 : 150
 
             radius: 12
@@ -552,11 +563,12 @@ Item {
                     id: albumsView
 
                     width: parent.width
-                    height: Math.max(Math.ceil(count / 5) * 180, 1)
+                    readonly property int columns: Math.max(1, Math.min(5, Math.floor(width / 132)))
+                    height: Math.max(Math.ceil(count / columns) * cellHeight, 1)
 
                     model: root.albumsModel
 
-                    cellWidth: width > 0 ? Math.floor(width / 5) : 1
+                    cellWidth: width > 0 ? Math.floor(width / columns) : 1
                     cellHeight: 180
 
                     interactive: false

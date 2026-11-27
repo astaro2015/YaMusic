@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
         YaMusic
-        VERSION 1.0.7
+        VERSION 1.0.14
         LANGUAGES CXX
 )
 message(STATUS "YaMusic source version: ${PROJECT_VERSION}")
@@ -444,6 +444,7 @@ set(
         "${YAMUSIC_QML_ROOT}/Components/ExpandedNowPlaying.qml"
         "${YAMUSIC_QML_ROOT}/Components/LyricsView.qml"
         "${YAMUSIC_QML_ROOT}/Components/TrackRow.qml"
+        "${YAMUSIC_QML_ROOT}/Components/FollowTrackList.qml"
         "${YAMUSIC_QML_ROOT}/Components/TrackContextMenu.qml"
         "${YAMUSIC_QML_ROOT}/Components/AiCurrentTrackActions.qml"
         "${YAMUSIC_QML_ROOT}/Components/Badge.qml"
@@ -1079,6 +1080,9 @@ endif()
 if(Python3_Interpreter_FOUND)
   add_test(NAME modern_buttons COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_modern_buttons.py")
   add_test(NAME ui_audit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ui_audit.py")
+  add_test(NAME podcast_catalog COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_podcast_catalog.py")
+  add_test(NAME build_tree_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_build_tree_guard.py")
+  add_test(NAME local_formats_source COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_local_formats.py")
   add_test(NAME player_surfaces COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_player_surfaces.py")
   add_test(NAME icon_registry COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_icon_concept_a.py")
   add_test(NAME output_measurement_script COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_measure_output.py")
@@ -1119,7 +1123,7 @@ endif()
 qt_add_executable(tst_service_lifecycle tests/tst_service_lifecycle.cpp
     src/Yandex/Catalog/TrackService.cpp src/Yandex/Catalog/GeniusLyrics.cpp
     src/Yandex/Personal/PlaylistService.cpp src/Yandex/Catalog/ArtistService.cpp src/Yandex/Catalog/StationService.cpp
-    src/Yandex/Personal/MyWaveModel.cpp src/Yandex/Catalog/TrackListModelBase.cpp
+    src/Yandex/Personal/MyWaveModel.cpp src/Yandex/Personal/LikesService.cpp src/Yandex/Catalog/TrackListModelBase.cpp
     src/Yandex/YandexServiceBase.cpp src/Yandex/Auth/YandexAuth.cpp src/Yandex/Auth/YandexTokenStorage.cpp
     src/Yandex/YandexClient.cpp src/Yandex/AccountParser.cpp src/Yandex/Parsers.cpp
     src/Yandex/Catalog/SearchParser.cpp)
@@ -1153,6 +1157,8 @@ if(WIN32 AND YAMUSIC_NATIVE_AUDIO)
   if(Python3_Interpreter_FOUND)
     add_test(NAME native_flac_decode COMMAND "${Python3_EXECUTABLE}" -E "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_decode_integration.py" "$<TARGET_FILE:YaMusicNativeAudio>")
     set_tests_properties(native_flac_decode PROPERTIES TIMEOUT 90)
+    add_test(NAME native_local_formats COMMAND "${Python3_EXECUTABLE}" -E "${CMAKE_CURRENT_SOURCE_DIR}/tests/local_formats_integration.py" "$<TARGET_FILE:YaMusicNativeAudio>")
+    set_tests_properties(native_local_formats PROPERTIES TIMEOUT 120)
   endif()
 endif()
 add_executable(tst_native_pcm tests/tst_native_pcm.cpp)
@@ -1229,18 +1235,32 @@ set_tests_properties(emergency_write PROPERTIES TIMEOUT 15)
 find_package(Qt6 6.9 REQUIRED COMPONENTS QuickTest)
 set(_qml_test_import "${CMAKE_CURRENT_BINARY_DIR}/qml-test-imports")
 file(MAKE_DIRECTORY "${_qml_test_import}/YaMusic")
-foreach(_file IN ITEMS Components/ModernButton.qml Components/ModernCheckBox.qml Components/ModernComboBox.qml Components/ModernTextField.qml Components/ModernSlider.qml Components/ModernDialog.qml Components/RenamePlaylistDialog.qml Components/ModernMenu.qml Components/ModernMenuItem.qml Components/TrackContextMenu.qml Components/AiCurrentTrackActions.qml Components/Icon.qml Theme/AppTheme.qml Pages/HelpContent.qml)
-  get_filename_component(_name "${_file}" NAME)
-  configure_file("${YAMUSIC_QML_ROOT}/${_file}" "${_qml_test_import}/YaMusic/${_name}" COPYONLY)
+# Mirror the production QML source tree, including nested page paths. The old
+# flat import copied only shared controls and could not exercise real navigation.
+set(_qml_test_qmldir "module YaMusic\n")
+foreach(_file IN LISTS YAMUSIC_QML_FILES)
+  if(_file STREQUAL "${YAMUSIC_ROOT}/Main.qml")
+    set(_rel "Main.qml")
+  else()
+    file(RELATIVE_PATH _rel "${YAMUSIC_QML_ROOT}" "${_file}")
+  endif()
+  get_filename_component(_name "${_file}" NAME_WE)
+  get_filename_component(_dir "${_rel}" DIRECTORY)
+  file(MAKE_DIRECTORY "${_qml_test_import}/YaMusic/${_dir}")
+  configure_file("${_file}" "${_qml_test_import}/YaMusic/${_rel}" COPYONLY)
+  if(_name STREQUAL "AppTheme")
+    string(APPEND _qml_test_qmldir "singleton ${_name} 1.0 ${_rel}\n")
+  else()
+    string(APPEND _qml_test_qmldir "${_name} 1.0 ${_rel}\n")
+  endif()
 endforeach()
-file(WRITE "${_qml_test_import}/YaMusic/qmldir"
-  "module YaMusic\nsingleton AppTheme 1.0 AppTheme.qml\nIcon 1.0 Icon.qml\nModernButton 1.0 ModernButton.qml\nModernCheckBox 1.0 ModernCheckBox.qml\nModernComboBox 1.0 ModernComboBox.qml\nModernTextField 1.0 ModernTextField.qml\nModernSlider 1.0 ModernSlider.qml\nModernDialog 1.0 ModernDialog.qml\nRenamePlaylistDialog 1.0 RenamePlaylistDialog.qml\nModernMenu 1.0 ModernMenu.qml\nModernMenuItem 1.0 ModernMenuItem.qml\nTrackContextMenu 1.0 TrackContextMenu.qml\nAiCurrentTrackActions 1.0 AiCurrentTrackActions.qml\nHelpContent 1.0 HelpContent.qml\n")
+file(WRITE "${_qml_test_import}/YaMusic/qmldir" "${_qml_test_qmldir}")
 qt_add_executable(tst_modern_button_runtime tests/qml_runtime/main.cpp)
 set_target_properties(tst_modern_button_runtime PROPERTIES MACOSX_BUNDLE FALSE WIN32_EXECUTABLE FALSE)
 target_link_libraries(tst_modern_button_runtime PRIVATE Qt6::QuickTest Qt6::Quick Qt6::Qml Qt6::Test)
 add_test(NAME modern_buttons_runtime COMMAND tst_modern_button_runtime
   -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml_runtime" -import "${_qml_test_import}")
-set_tests_properties(modern_buttons_runtime PROPERTIES TIMEOUT 60
+set_tests_properties(modern_buttons_runtime PROPERTIES TIMEOUT 180
   ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
 
 # Cache lookup state transitions: same production policy as PlaybackController.

@@ -163,6 +163,8 @@ Rectangle {
     }
 
     RowLayout {
+        id: bottomControls
+        objectName: "bottomControls"
         anchors.fill: parent
         anchors.leftMargin: 8
         anchors.rightMargin: 18
@@ -173,9 +175,10 @@ Rectangle {
 
         RowLayout {
             id: trackInfo
+            objectName: "bottomTrackInfo"
 
             Layout.fillWidth: true
-            Layout.minimumWidth: 250
+            Layout.minimumWidth: root.coverSide + 72 + 36 + 104
             Layout.preferredWidth: 360
             Layout.maximumWidth: 430
 
@@ -476,8 +479,11 @@ Rectangle {
 
         ColumnLayout {
             id: centerControls
+            objectName: "bottomTransport"
 
             Layout.alignment: Qt.AlignVCenter
+            Layout.fillWidth: true
+            Layout.minimumWidth: 250
             Layout.preferredWidth: 470
 
             spacing: 7
@@ -488,8 +494,10 @@ Rectangle {
                 spacing: 8
 
                 Item {
-                    width: 38
-                    height: 38
+                    Layout.minimumWidth: 38
+                    Layout.preferredWidth: 38
+                    Layout.maximumWidth: 38
+                    Layout.preferredHeight: 38
 
                     Rectangle {
                         anchors.fill: parent
@@ -530,8 +538,10 @@ Rectangle {
                 }
 
                 Item {
-                    width: 42
-                    height: 42
+                    Layout.minimumWidth: 42
+                    Layout.preferredWidth: 42
+                    Layout.maximumWidth: 42
+                    Layout.preferredHeight: 42
 
                     Rectangle {
                         anchors.fill: parent
@@ -570,8 +580,10 @@ Rectangle {
                 }
 
                 Item {
-                    width: 50
-                    height: 50
+                    Layout.minimumWidth: 50
+                    Layout.preferredWidth: 50
+                    Layout.maximumWidth: 50
+                    Layout.preferredHeight: 50
 
                     // Мягкое пульсирующее свечение вокруг кнопки при воспроизведении.
                     // В QtQuick.Effects свечение реализуется цветной тенью
@@ -666,8 +678,10 @@ Rectangle {
                 }
 
                 Item {
-                    width: 42
-                    height: 42
+                    Layout.minimumWidth: 42
+                    Layout.preferredWidth: 42
+                    Layout.maximumWidth: 42
+                    Layout.preferredHeight: 42
 
                     Rectangle {
                         anchors.fill: parent
@@ -706,8 +720,10 @@ Rectangle {
                 }
 
                 Item {
-                    width: 38
-                    height: 38
+                    Layout.minimumWidth: 38
+                    Layout.preferredWidth: 38
+                    Layout.maximumWidth: 38
+                    Layout.preferredHeight: 38
 
                     Rectangle {
                         anchors.fill: parent
@@ -833,8 +849,11 @@ Rectangle {
         }
 
         RowLayout {
+            id: rightControls
+            objectName: "bottomRightControls"
             Layout.fillWidth: true
-            Layout.minimumWidth: 250
+            // Five icon buttons, normalization, slider and seven gaps.
+            Layout.minimumWidth: 5 * 38 + 66 + 45 + 7 * spacing
             Layout.preferredWidth: 360
             Layout.maximumWidth: 430
 
@@ -845,8 +864,10 @@ Rectangle {
             }
 
             Item {
-                width: 38
-                height: 38
+                Layout.minimumWidth: 38
+                Layout.preferredWidth: 38
+                Layout.maximumWidth: 38
+                Layout.preferredHeight: 38
 
                 visible: root.hasTrack
 
@@ -912,8 +933,10 @@ Rectangle {
             }
 
             Item {
-                width: 38
-                height: 38
+                Layout.minimumWidth: 38
+                Layout.preferredWidth: 38
+                Layout.maximumWidth: 38
+                Layout.preferredHeight: 38
 
                 visible: root.hasTrack
 
@@ -951,8 +974,10 @@ Rectangle {
             }
 
             Item {
-                width: 38
-                height: 38
+                Layout.minimumWidth: 38
+                Layout.preferredWidth: 38
+                Layout.maximumWidth: 38
+                Layout.preferredHeight: 38
 
                 Rectangle {
                     anchors.fill: parent
@@ -1001,7 +1026,9 @@ Rectangle {
                 id: normalizationButton
                 readonly property var settings: root.hasController ? root.controller.playbackSettingsController : null
                 readonly property int normState: settings ? settings.normalizationState : 0
+                Layout.minimumWidth: 66
                 Layout.preferredWidth: 66
+                Layout.maximumWidth: 66
                 Layout.preferredHeight: 46
                 padding: 2
                 leftPadding: 2
@@ -1064,8 +1091,10 @@ Rectangle {
             }
 
             Item {
-                width: 38
-                height: 38
+                Layout.minimumWidth: 38
+                Layout.preferredWidth: 38
+                Layout.maximumWidth: 38
+                Layout.preferredHeight: 38
 
                 Rectangle {
                     anchors.fill: parent
@@ -1100,8 +1129,10 @@ Rectangle {
             }
 
             Item {
-                width: 38
-                height: 38
+                Layout.minimumWidth: 38
+                Layout.preferredWidth: 38
+                Layout.maximumWidth: 38
+                Layout.preferredHeight: 38
 
                 Rectangle {
                     anchors.fill: parent

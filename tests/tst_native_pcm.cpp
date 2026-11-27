@@ -1,4 +1,5 @@
 #include "../src/NativeAudio/PcmRing.h"
+#include "../src/NativeAudio/LocalPcm.h"
 #include <cassert>
 #include <array>
 #include <iostream>
@@ -7,6 +8,19 @@
 #include <chrono>
 using NativeAudio::PcmRing;
 int main(){
+  // Local decoder integer widening and exact CD-frame boundaries.
+  for(int n=0;n<256;++n){const unsigned char value=static_cast<unsigned char>(n);assert(NativeAudio::widenInteger(&value,1)==(n-128)*16777216);}
+  for(int n=-32768;n<=32767;++n){int16_t v=static_cast<int16_t>(n);assert(NativeAudio::widenInteger(reinterpret_cast<unsigned char*>(&v),2)==n*65536);}
+  for(int32_t v:{INT32_MIN,INT32_MAX,-1,0,1})assert(NativeAudio::widenInteger(reinterpret_cast<unsigned char*>(&v),4)==v);
+  for(int rate:{8000,44100,48000,96000,192000,384000}){
+    const auto all=NativeAudio::localRange(rate,0,-1,-1);assert(all&&all->first==0&&all->count==-1);
+    const auto range=NativeAudio::localRange(rate,137,76,151);assert(range&&range->first==int64_t(76)*rate/75+int64_t(137)*rate/1000);
+    assert(range->first+range->count==int64_t(151)*rate/75);
+    assert(!NativeAudio::localRange(rate,1001,76,151));
+    assert(!NativeAudio::localRange(rate,0,151,76));
+    assert(!NativeAudio::localRange(rate,0,-1,75));
+    assert(!NativeAudio::localRange(rate,0,INT64_MAX,-1));
+  }
   // B01: producer publishes final audio and EOF after a partial pull.
   { PcmRing ring(8,2); std::array<unsigned char,2> first{1,2}, last{3,4};
     std::array<unsigned char,4> output{}; std::atomic<bool> eof{false};

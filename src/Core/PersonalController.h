@@ -37,6 +37,7 @@ class PersonalController : public QObject {
   Q_PROPERTY(RecentListeningModel *recentListeningModel READ recentListeningModel CONSTANT)
 
   Q_PROPERTY(QVariantList podcasts READ podcasts NOTIFY podcastsChanged)
+  Q_PROPERTY(QObject *podcastCatalog READ podcastCatalog CONSTANT)
 
   Q_PROPERTY(QVariantList wheelItems READ wheelItems NOTIFY wheelItemsChanged)
   Q_PROPERTY(QVariantList releases READ releases NOTIFY releasesChanged)
@@ -80,6 +81,7 @@ public:
   RecentListeningModel *recentListeningModel() const;
 
   QVariantList podcasts() const;
+  QObject *podcastCatalog() const { return m_personalLanding; }
 
   QVariantList wheelItems() const;
 

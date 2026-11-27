@@ -6,6 +6,9 @@ import YaMusic 1.0
 Item {
     id: root
 
+    readonly property bool fillHeight: true
+    clip: true
+
     property var controller
     property string stationType: ""
     property string stationTag: ""
@@ -13,7 +16,8 @@ Item {
 
     width: parent ? parent.width : 0
     implicitWidth: width
-    height: implicitHeight
+    height: parent ? parent.height : 0
+    implicitHeight: height
 
     readonly property var stationsController:
         root.controller !== null && root.controller !== undefined &&
@@ -28,9 +32,6 @@ Item {
 
     readonly property int trackHeight: 64
 
-    implicitHeight:
-        Math.max(120, headerHeight + trackList.implicitHeight)
-
     readonly property int headerHeight: 90
 
     Component.onCompleted: {
@@ -43,7 +44,7 @@ Item {
     Column {
         id: content
 
-        width: parent.width
+        anchors.fill: parent
         spacing: 20
 
         Rectangle {
@@ -94,16 +95,29 @@ Item {
 
         Rectangle {
             width: parent.width
-            height: root.trackHeight * 6 + 5 * 6 + 32
+            height: Math.max(0, root.height - root.headerHeight - content.spacing)
+            clip: true
             radius: 14
             color: AppTheme.panel
             border.width: 1
             border.color: AppTheme.borderSubtle
 
-            visible: root.trackModel !== null && root.trackModel.count > 0
 
-            ListView {
+            Label {
+                anchors.centerIn: parent
+                width: Math.max(0, parent.width - 32)
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                color: AppTheme.textSecondary
+                visible: trackList.count === 0
+                text: root.stationsController && root.stationsController.stationLoading
+                    ? qsTr("Загрузка треков…") : qsTr("Нет доступных треков")
+            }
+
+            FollowTrackList {
                 id: trackList
+                objectName: "stationTrackList"
+                controller: root.controller
 
                 anchors.fill: parent
                 anchors.margins: 14
@@ -114,18 +128,16 @@ Item {
                 spacing: 6
 
                 boundsBehavior: Flickable.StopAtBounds
-                interactive: root.trackModel !== null && root.trackModel.count > 6
+                interactive: contentHeight > height
 
                 ScrollBar.vertical: ScrollBar {
-                    policy: root.trackModel !== null && root.trackModel.count > 6
-                        ? ScrollBar.AsNeeded
-                        : ScrollBar.AlwaysOff
+                    policy: ScrollBar.AsNeeded
                 }
 
                 delegate: TrackRow {
                     width: trackList.width -
                         (trackList.ScrollBar.vertical.visible ? 10 : 0)
-                    height: root.trackHeight
+                    rowHeight: root.trackHeight
 
                     controller: root.controller
                     rowIndex: model.index
@@ -139,6 +151,8 @@ Item {
                     coverUri: model.coverUri
                     durationMs: model.durationMs
                     showAlbum: true
+                    showLike: true
+                    showDislike: true
 
                     onActivated: {
                         if (root.stationsController) {

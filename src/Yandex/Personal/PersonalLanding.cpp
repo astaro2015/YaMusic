@@ -1,5 +1,7 @@
 #include "../BoundedReply.h"
 #include "PersonalLanding.h"
+#include "PodcastCatalogParser.h"
+#include "../ReplySlot.h"
 
 #include "../Auth/YandexAuth.h"
 #include "../Parsers.h"
@@ -8,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTimer>
+#include <QDeadlineTimer>
 #include <QHash>
 #include <QSet>
 #include <QJsonObject>
@@ -30,6 +33,15 @@ const QStringList PlaylistSectionTypes = {"personal-playlists", "new-playlists",
 PersonalLanding::PersonalLanding(YandexAuth *auth, QObject *parent)
     : QObject(parent), m_auth(auth), m_yandexClient(new YandexClient(this)) {
   Q_ASSERT(m_auth);
+  connect(m_auth, &YandexAuth::authenticationChanged, this, [this]() {
+    const bool landingPending = !m_landingReply.isNull();
+    ReplySlot::cancel(m_landingReply);
+    resetPodcastCatalog();
+    if (landingPending) emit errorOccurred(QStringLiteral("Авторизация изменилась"));
+    emit podcastsReceived({});
+    // No stale account data and no unsolicited request after logout.
+    emit podcastCatalogChanged();
+  });
 }
 
 void PersonalLanding::load() {
@@ -44,7 +56,11 @@ void PersonalLanding::load() {
   const QString path = "/landing3?" + query.toString(QUrl::FullyEncoded);
   QNetworkReply *reply = m_yandexClient->get(path);
 
+  ReplySlot::cancel(m_landingReply);
+  m_landingReply = reply;
   connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    if (reply != m_landingReply) { reply->deleteLater(); return; }
+    m_landingReply.clear();
     const QByteArray data = boundedReadAll(reply);
 
     if (boundedReplyError(reply) != QNetworkReply::NoError) {
@@ -68,6 +84,7 @@ void PersonalLanding::load() {
     QList<PersonalPlaylist> allPlaylists;
     QList<Podcast> allPodcasts;
     QSet<QString> playlistIds;
+    QSet<QString> podcastIds;
 
     for (const QJsonValue &value : blocks) {
       if (!value.isObject()) continue;
@@ -113,7 +130,9 @@ void PersonalLanding::load() {
         for (const PersonalLandingItem &item : section.items) {
           if (item.type != "podcast") continue;
           const Podcast podcast = parsePodcast(item.data);
-          if (podcast.id.isEmpty() && podcast.title.isEmpty()) continue;
+          if (PodcastCatalogParser::canonicalId(QJsonValue(podcast.id)).isEmpty() ||
+              podcast.title.trimmed().isEmpty() || podcastIds.contains(podcast.id)) continue;
+          podcastIds.insert(podcast.id);
           allPodcasts.append(podcast);
         }
       }
@@ -125,9 +144,7 @@ void PersonalLanding::load() {
     emit loaded(sections);
 
     // Дополнительно сохраняем плоский список для других потребителей.
-    if (!allPodcasts.isEmpty()) {
-      emit podcastsReceived(allPodcasts);
-    }
+    emit podcastsReceived(allPodcasts);
 
     // Дополнительно сохраняем плоский список для других потребителей.
     if (!allPlaylists.isEmpty()) {
@@ -380,5 +397,149 @@ void PersonalLanding::loadReleaseTracks(const QString &id, std::function<void(QL
     for (const auto &volume : album.value("volumes").toArray()) tracks.append(parseTrackArray(volume.toArray()));
     if (tracks.isEmpty()) tracks = parseTrackArray(album.value("tracks").toArray());
     done(tracks, {});
+  });
+}
+
+bool PersonalLanding::podcastAuthenticated() const { return m_auth->isAuthenticated(); }
+
+void PersonalLanding::resetPodcastCatalog() {
+  ReplySlot::cancel(m_podcastReply);
+  m_podcastItems.clear(); m_podcastIds.clear(); m_podcastSeen.clear();
+  m_podcastQuery.clear(); m_podcastStatus.clear();
+  m_podcastOffset = 0; m_podcastPage = 0;
+  m_podcastBusy = false; m_podcastMore = false; m_podcastReady = false; m_podcastIdsLoaded = false;
+}
+
+void PersonalLanding::ensurePodcasts() {
+  if (!m_podcastReady && !m_podcastBusy && podcastAuthenticated()) searchPodcasts({});
+}
+
+void PersonalLanding::searchPodcasts(const QString &query) {
+  resetPodcastCatalog();
+  m_podcastQuery = query.trimmed().left(256);
+  m_podcastReady = true;
+  if (!podcastAuthenticated()) { podcastFailure(QStringLiteral("Войдите в аккаунт Яндекс Музыки")); return; }
+  m_podcastMore = true;
+  loadMorePodcasts();
+}
+
+void PersonalLanding::podcastFailure(const QString &message) {
+  m_podcastBusy = false;
+  m_podcastStatus = QStringLiteral("Не удалось загрузить подкасты: %1").arg(message.left(220));
+  emit podcastCatalogChanged();
+}
+
+void PersonalLanding::podcastRequest(QNetworkReply *reply, std::function<void(const QJsonValue &)> success) {
+  if (!reply) { podcastFailure(QStringLiteral("Не удалось создать запрос")); return; }
+  m_podcastReply = reply;
+  const QString token = m_auth->token();
+  const QDeadlineTimer deadline(15000, Qt::PreciseTimer);
+  QTimer::singleShot(15000, Qt::PreciseTimer, reply, [reply]() { if (!reply->isFinished()) reply->abort(); });
+  const auto complete = [this, reply, token, success, deadline]() {
+    if (reply != m_podcastReply) { reply->deleteLater(); return; }
+    m_podcastReply.clear();
+    const auto data = boundedReadAll(reply);
+    const auto code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const auto error = boundedReplyError(reply);
+    reply->deleteLater();
+    if (!podcastAuthenticated() || token != m_auth->token()) {
+      resetPodcastCatalog(); emit podcastCatalogChanged(); return;
+    }
+    if (deadline.hasExpired()) { podcastFailure(QStringLiteral("Время ожидания истекло")); return; }
+    if (error != QNetworkReply::NoError || code < 200 || code >= 300) {
+      podcastFailure(QStringLiteral("Сетевая ошибка (HTTP %1, код %2)").arg(code).arg(int(error))); return;
+    }
+    QJsonParseError parseError;
+    const auto doc = QJsonDocument::fromJson(data, &parseError);
+    const auto result = doc.object().value("result");
+    if (parseError.error != QJsonParseError::NoError || (!result.isObject() && !result.isArray())) {
+      podcastFailure(QStringLiteral("Неизвестный формат ответа API")); return;
+    }
+    success(result);
+  };
+  connect(reply, &QNetworkReply::finished, this, complete);
+  if (reply->isFinished()) {
+    const QPointer<QNetworkReply> guard(reply);
+    QTimer::singleShot(0, this, [this, guard, complete]() { if (guard && guard == m_podcastReply) complete(); });
+  }
+}
+
+int PersonalLanding::appendPodcastCards(const QVariantList &cards) {
+  int added = 0;
+  for (const auto &value : cards) {
+    const auto id = value.toMap().value("id").toString();
+    if (id.isEmpty() || m_podcastSeen.contains(id)) continue;
+    m_podcastSeen.insert(id); m_podcastItems.append(value); ++added;
+  }
+  return added;
+}
+
+void PersonalLanding::loadMorePodcasts() {
+  if (m_podcastBusy || !m_podcastMore) return;
+  if (!podcastAuthenticated()) { podcastFailure(QStringLiteral("Нет авторизации")); return; }
+  m_podcastBusy = true;
+  m_podcastStatus = QStringLiteral("Загрузка подкастов…");
+  m_yandexClient->setToken(m_auth->token());
+  if (m_podcastQuery.isEmpty() && !m_podcastIdsLoaded) requestPodcastIds();
+  else requestPodcastPage();
+  emit podcastCatalogChanged();
+}
+
+void PersonalLanding::requestPodcastIds() {
+  podcastRequest(m_yandexClient->get(QStringLiteral("/landing3/podcasts")), [this](const QJsonValue &result) {
+    const auto list = result.toObject().value("podcasts");
+    if (!list.isArray()) { podcastFailure(QStringLiteral("API не вернул список ID подкастов")); return; }
+    m_podcastIds = PodcastCatalogParser::ids(list.toArray());
+    m_podcastIdsLoaded = true;
+    if (m_podcastIds.isEmpty()) {
+      m_podcastBusy = false; m_podcastMore = false;
+      m_podcastStatus = QStringLiteral("Список подкастов пуст. Попробуйте поиск по теме.");
+      emit podcastCatalogChanged(); return;
+    }
+    requestPodcastPage();
+  });
+}
+
+void PersonalLanding::requestPodcastPage() {
+  if (m_podcastQuery.isEmpty()) {
+    const auto batch = m_podcastIds.mid(m_podcastOffset, 40);
+    if (batch.isEmpty()) { m_podcastBusy = false; m_podcastMore = false; emit podcastCatalogChanged(); return; }
+    QUrlQuery form; form.addQueryItem("album-ids", batch.join(','));
+    podcastRequest(m_yandexClient->postForm(QStringLiteral("/albums"), form), [this, batch](const QJsonValue &result) {
+      if (!result.isArray()) { podcastFailure(QStringLiteral("API не вернул карточки подкастов")); return; }
+      const auto cards = PodcastCatalogParser::cards(result.toArray(), batch);
+      appendPodcastCards(cards);
+      m_podcastOffset += batch.size();
+      m_podcastMore = m_podcastOffset < m_podcastIds.size(); m_podcastBusy = false;
+      m_podcastStatus = QStringLiteral("Показано %1 • обработано ID %2 из %3").arg(m_podcastItems.size()).arg(m_podcastOffset).arg(m_podcastIds.size());
+      if (cards.size() < batch.size()) m_podcastStatus += QStringLiteral(" • часть карточек недоступна");
+      emit podcastCatalogChanged();
+    });
+    return;
+  }
+  QUrlQuery query; query.addQueryItem("type", "podcast"); query.addQueryItem("text", m_podcastQuery);
+  query.addQueryItem("page", QString::number(m_podcastPage)); query.addQueryItem("nocorrect", "false");
+  const auto page = m_podcastPage;
+  podcastRequest(m_yandexClient->get(QStringLiteral("/search?") + query.toString(QUrl::FullyEncoded)), [this, page](const QJsonValue &result) {
+    const auto object = result.toObject();
+    const auto block = object.value("podcasts").toObject();
+    const auto results = block.value("results");
+    // Search result blocks are optional; an absent block is not a network error.
+    if (block.isEmpty() && object.value("text").isString()) {
+      m_podcastBusy = false; m_podcastMore = false;
+      m_podcastStatus = QStringLiteral("Подкасты не найдены • показано %1").arg(m_podcastItems.size());
+      emit podcastCatalogChanged(); return;
+    }
+    if (!results.isArray()) { podcastFailure(QStringLiteral("Неизвестный формат поиска подкастов")); return; }
+    const auto values = results.toArray();
+    const int total = block.value("total").toInt(-1);
+    const int perPage = block.value("perPage").toInt(object.value("perPage").toInt(-1));
+    const int added = appendPodcastCards(PodcastCatalogParser::cards(values));
+    m_podcastMore = PodcastCatalogParser::hasNext(page, perPage, total, values.size(), added);
+    ++m_podcastPage; m_podcastBusy = false;
+    m_podcastStatus = QStringLiteral("Найдено: показано %1").arg(m_podcastItems.size());
+    if (total >= 0) m_podcastStatus += QStringLiteral(" из %1").arg(total);
+    if (!m_podcastMore && total > m_podcastItems.size()) m_podcastStatus += QStringLiteral(" • сервер не предоставил новые карточки");
+    emit podcastCatalogChanged();
   });
 }

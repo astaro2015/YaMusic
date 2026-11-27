@@ -21,16 +21,20 @@ Item {
         border.color: AppTheme.borderSubtle
 
         Column {
+            id: playlistBody
             anchors.fill: parent
             anchors.margins: 12
 
             spacing: 12
 
             Row {
+                id: playlistHeading
                 width: parent.width
                 spacing: 10
 
                 Label {
+                    width: Math.max(0, parent.width - playlistCount.implicitWidth - parent.spacing)
+                    elide: Text.ElideRight
                     text: root.controller && root.controller.currentPlaylistTitle
                         ? root.controller.currentPlaylistTitle
                         : qsTr("Плейлист")
@@ -43,6 +47,7 @@ Item {
                 }
 
                 Label {
+                    id: playlistCount
                     text: root.controller && root.controller.currentPlaylistTrackCount > 0
                         ? root.controller.currentPlaylistTrackCount + qsTr(" треков")
                         : ""
@@ -53,11 +58,13 @@ Item {
                 }
             }
 
-            ListView {
+            FollowTrackList {
                 id: tracksView
+                objectName: "playlistTrackList"
+                controller: root.controller
 
                 width: parent.width
-                height: parent.height - 45
+                height: Math.max(0, playlistBody.height - playlistHeading.height - playlistBody.spacing)
 
                 clip: true
                 spacing: 6
@@ -83,7 +90,6 @@ Item {
                     albumId: model.albumId
                     coverUri: model.coverUri
                     durationMs: model.durationMs
-                    liked: model.liked
                     showLike: true
                     showDislike: true
                     showAdd: true

@@ -92,6 +92,7 @@ Item {
     }
     Flickable {
         id: pageFlickable
+        objectName: "settingsViewport"
 
         anchors.top: tabHeader.bottom
         anchors.bottom: parent.bottom
@@ -109,7 +110,7 @@ Item {
         Column {
             id: settingsColumn
 
-            width: Math.min(760, pageFlickable.width - 48)
+            width: Math.max(0, Math.min(760, pageFlickable.width - 48))
             anchors.left: parent.left
             anchors.leftMargin: 24
             anchors.top: parent.top
@@ -500,7 +501,7 @@ Item {
                     ModernComboBox { width: parent.width; textRole: "title"; valueRole: "value"; model: [{title:"Авто",value:0},{title:"16 бит",value:16},{title:"24 бит",value:24},{title:"24 в 32 битах",value:2432},{title:"32 бита",value:32}]
                         currentValue: root.playbackSettings ? root.playbackSettings.exclusivePcm : 0
                         onActivated: root.playbackSettings.setExclusiveOptions(root.playbackSettings.exclusivePolling,valueAt(index),root.playbackSettings.exclusiveLatency) }
-                    Text { width: parent.width; color: AppTheme.textSecondary; font.pixelSize: 12; wrapMode: Text.Wrap; text: qsTr("Авто — рекомендуемый выбор: подбирается совместимый целочисленный формат. 24 в 32 битах — 24 значащих бита в четырёхбайтовом контейнере; дополнительных деталей записи это не создаёт. Принудительный формат, теряющий значащие биты FLAC, отклоняется. Для MP3 выбор не применяется.") }
+                    Text { width: parent.width; color: AppTheme.textSecondary; font.pixelSize: 12; wrapMode: Text.Wrap; text: qsTr("Авто — рекомендуемый выбор: подбирается совместимый целочисленный формат. 24 в 32 битах — 24 значащих бита в четырёхбайтовом контейнере; дополнительных деталей записи это не создаёт. Принудительный формат, теряющий значащие биты целочисленного PCM (FLAC, APE, ALAC, WAV, WV), отклоняется. Для Float32 используйте Авто, для MP3 выбор не применяется.") }
                     Text { text: qsTr("Запрашиваемая задержка драйвера"); color: AppTheme.textPrimary }
                     ModernComboBox { width: parent.width; textRole: "title"; valueRole: "value"; model: [{title:"Авто (драйвер)",value:0},{title:"20 мс",value:20},{title:"50 мс",value:50},{title:"100 мс",value:100},{title:"200 мс",value:200}]
                         currentValue: root.playbackSettings ? root.playbackSettings.exclusiveLatency : 0

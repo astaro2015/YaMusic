@@ -4,6 +4,7 @@ import YaMusic 1.0
 
 Item {
     id: root
+    readonly property bool fillHeight: false
 
     property var controller
 
@@ -17,7 +18,7 @@ Item {
 
     readonly property int margin: 24
     readonly property int spacing: 16
-    readonly property int columns: 5
+    readonly property int columns: Math.max(1, Math.min(5, Math.floor((contentColumn.width + 12) / (145 + 12))))
     readonly property int cardHeight: 180
 
     readonly property int cardWidth:

@@ -12,6 +12,7 @@
 #include "../src/Yandex/Catalog/StationService.h"
 #include "../src/Yandex/Personal/PlaylistService.h"
 #include "../src/Yandex/Personal/MyWaveModel.h"
+#include "../src/Yandex/Personal/LikesService.h"
 #include "../src/Yandex/Parsers.h"
 #include <QJsonObject>
 #include <QJsonDocument>
@@ -71,6 +72,11 @@ public:
   explicit FakeClient(QObject *parent) : YandexClient(parent) {}
   std::function<Response(const QString &)> response;
   std::function<Response(const QString &, const QJsonObject &)> postResponse;
+  std::function<Response(const QString &, const QUrlQuery &)> formResponse;
+  QNetworkReply *postForm(const QString &path, const QUrlQuery &body) override {
+    if (!formResponse) return YandexClient::postForm(path, body);
+    return boundedReply(new FakeReply(path, formResponse(path, body), this), 1024 * 1024, 10000);
+  }
   QNetworkReply *post(const QString &path, const QJsonObject &body) override {
     return new FakeReply(path, postResponse(path, body), this);
   }
@@ -109,6 +115,15 @@ public:
 class TestStationService : public StationService {
 public:
   explicit TestStationService(YandexAuth *auth) : StationService(auth) {
+    delete m_yandexClient;
+    client = new FakeClient(this);
+    m_yandexClient = client;
+  }
+  FakeClient *client;
+};
+class TestLikesService : public LikesService {
+public:
+  explicit TestLikesService(YandexAuth *auth) : LikesService(auth) {
     delete m_yandexClient;
     client = new FakeClient(this);
     m_yandexClient = client;
@@ -340,6 +355,36 @@ private slots:
     QTRY_COMPARE(received.last(), QString("3"));
     QCOMPARE(marks.last(), int(AiCredits::Failed));
   }
+  void ratingSnapshotsAndAcknowledgements() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestLikesService service(&auth);
+    int posts = 0;
+    service.client->response = [](const QString &path) -> Response {
+      if (path.contains("/dislikes/")) return {R"({"result":{"library":{"tracks":[{"id":"7"},{"id":"8"}]}}})", 120};
+      return {R"({"result":{"library":{"tracks":[{"id":"7"}]}}})", 120};
+    };
+    service.client->formResponse = [&](const QString &path, const QUrlQuery &body) -> Response {
+      if (path == "/tracks") return {R"({"result":[{"id":"7"}]})", 0};
+      ++posts;
+      if (body.queryItemValue("track-ids") == "9") return {R"({"result":false})", 0};
+      if (body.queryItemValue("track-ids") == "10") return {R"({"result":"ok"})", 150};
+      return {R"({"result":{"revision":2}})", 0};
+    };
+    service.loadLikedTracks(uid); service.loadDislikedTracks(uid);
+    service.addLike(uid, "7"); service.addDislike(uid, "7");
+    QCOMPARE(posts, 1);
+    QTRY_VERIFY(service.isLiked("7"));
+    QTest::qWait(200);
+    QVERIFY(service.isLiked("7")); QVERIFY(!service.isDisliked("7")); QVERIFY(service.isDisliked("8"));
+    service.addDislike(uid, "7");
+    QTRY_VERIFY(service.isDisliked("7")); QVERIFY(!service.isLiked("7"));
+    service.addLike(uid, "9");
+    QTRY_VERIFY(!service.ratingPending("9")); QVERIFY(!service.isLiked("9"));
+    service.addLike(uid, "10"); QVERIFY(service.ratingPending("10"));
+    QVERIFY(auth.setToken("local-test-placeholder"));
+    QVERIFY(!service.ratingPending("10")); QVERIFY(!service.isDisliked("7"));
+    QTest::qWait(200); QVERIFY(!service.isLiked("10"));
+  }
   void waveHistoryAndDuplicates() {
     MyWaveModel model;
     QList<Track> tracks;
@@ -350,6 +395,19 @@ private slots:
     model.appendTracks({tracks.last(), extra, extra});
     QCOMPARE(model.sourceTracks().size(), MyWaveModel::MaxHistoryTracks);
     QCOMPARE(model.lastTrack().id, QString("251")); QCOMPARE(model.sourceTracks().first().id, QString("52"));
+    QCOMPARE(model.indexOfTrack("51"), -1);
+    QCOMPARE(model.indexOfTrack("52"), 0);
+    QCOMPARE(model.indexOfTrack("251"), 199);
+    const TrackListModelBase &base = model;
+    QCOMPARE(base.indexOfTrack("251"), 199);
+    QCOMPARE(base.indexOfTrack(QString()), -1);
+    TrackListModelBase::setTrackFilter([](const Track &t) { return t.id != "52"; });
+    const int hidden = model.indexOfTrack("52");
+    const int next = model.indexOfTrack("53");
+    TrackListModelBase::setTrackFilter({});
+    QCOMPARE(hidden, -1);
+    QCOMPARE(next, 0);
+    QCOMPARE(model.indexOfTrack("53"), 1);
   }
   void idOnlyArtistIsNotLost() {
     const QJsonObject obj{{"id", "track"}, {"artists", QJsonArray{QJsonObject{{"id", "123"}}}}};

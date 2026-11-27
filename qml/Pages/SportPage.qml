@@ -4,6 +4,7 @@ import YaMusic 1.0
 
 Item {
     id: root
+    readonly property bool fillHeight: false
 
     property var controller: null
 
@@ -15,7 +16,7 @@ Item {
 
     readonly property int margin: 20
     readonly property int spacing: 12
-    readonly property int columns: 6
+    readonly property int columns: Math.max(1, Math.min(6, Math.floor((contentColumn.width + 12) / (150 + 12))))
 
     // Ширина из реальной ширины сетки, чтобы карточки заполняли ряд
     readonly property real cardWidth:

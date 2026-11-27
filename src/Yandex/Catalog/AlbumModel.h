@@ -26,7 +26,8 @@ public:
     // Права на воспроизведение (у глав книг и части подкастов — false).
     AvailableRole,
     // Все исполнители трека: список карт {"id", "name"} для ссылок в строке.
-    ArtistsRole
+    ArtistsRole,
+    PublicationDateRole
   };
   Q_ENUM(Roles)
 
@@ -38,6 +39,7 @@ public:
   void setAlbum(const AlbumDetails &album);
   void clear();
   QString title() const;
+  QString type() const { return m_album.type; }
   QString coverUri() const;
   int trackCount() const;
   void setTrackLiked(const QString &trackId, bool liked);

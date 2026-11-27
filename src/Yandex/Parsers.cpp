@@ -70,6 +70,11 @@ Track parseTrack(const QJsonObject &object) {
   track.title = obj.value("title").toString();
   track.coverUri = parseCoverUri(obj);
   track.durationMs = obj.value("durationMs").toInt();
+  const auto pubDate = obj.value("pubDate").toString();
+  if (!pubDate.isEmpty()) {
+    track.publicationDate = QDateTime::fromString(pubDate, Qt::ISODateWithMs);
+    if (!track.publicationDate.isValid()) track.publicationDate = QDateTime::fromString(pubDate, Qt::ISODate);
+  }
   // Поле отсутствует у части ответов (очередь, лайки) — считаем трек доступным.
   track.available = obj.value("available").toBool(true);
   const auto r128 = obj.value("r128").toObject();

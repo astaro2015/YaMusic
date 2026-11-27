@@ -133,6 +133,8 @@ class AppController : public QObject {
   Q_PROPERTY(QString accountName READ accountName NOTIFY accountChanged)
 
   Q_PROPERTY(QString currentTrackId READ currentTrackId NOTIFY currentTrackChanged)
+  Q_PROPERTY(QString currentLocalTrackPath READ currentLocalTrackPath NOTIFY currentTrackChanged)
+  Q_PROPERTY(QString currentLocalTrackKey READ currentLocalTrackKey NOTIFY currentTrackChanged)
   Q_PROPERTY(bool currentTrackLocal READ currentTrackLocal NOTIFY currentTrackChanged)
   Q_PROPERTY(QString currentTrackTitle READ currentTrackTitle NOTIFY currentTrackChanged)
   Q_PROPERTY(QString currentTrackArtist READ currentTrackArtist NOTIFY currentTrackChanged)
@@ -143,11 +145,12 @@ class AppController : public QObject {
   Q_PROPERTY(QString currentTrackAlbumTitle READ currentTrackAlbumTitle NOTIFY currentTrackChanged)
   Q_PROPERTY(QString currentTrackAlbumId READ currentTrackAlbumId NOTIFY currentTrackChanged)
   Q_PROPERTY(QString currentTrackCoverUri READ currentTrackCoverUri NOTIFY currentTrackChanged)
-  Q_PROPERTY(bool currentTrackLiked READ currentTrackLiked NOTIFY currentTrackChanged)
+  Q_PROPERTY(bool currentTrackLiked READ currentTrackLiked NOTIFY currentTrackLikedChanged)
 
   // Счётчик изменений списка дизлайков: состояние дизлайка трека не лежит
   // в моделях (у него нет отдельного раздела), поэтому QML спрашивает его
   // у контроллера и пересчитывает привязку по этому свойству.
+  Q_PROPERTY(int likesRevision READ likesRevision NOTIFY likesChanged)
   Q_PROPERTY(int dislikesRevision READ dislikesRevision NOTIFY dislikesChanged)
 
   // Счётчики изменений списков ИИ-артистов и нецензурных треков: состояния
@@ -260,8 +263,11 @@ public:
   Q_INVOKABLE void toggleArtistLike();
 
   Q_INVOKABLE QUrl localMusicFolder() const;
+  Q_INVOKABLE QUrl normalizedLocalMusicFolder(const QUrl &folder) const;
   Q_INVOKABLE void rememberLocalMusicFolder(const QUrl &folder);
   Q_INVOKABLE void playLocalFiles(const QUrl &folder, const QStringList &paths, int index);
+  Q_INVOKABLE QVariantMap localCueTracks(const QUrl &folder, const QString &path) const;
+  Q_INVOKABLE void playLocalCueTrack(const QUrl &folder, const QString &path, int index, const QString &expectedKey);
   Q_INVOKABLE void play();
   Q_INVOKABLE void pause();
   Q_INVOKABLE void stop();
@@ -347,6 +353,8 @@ public:
   bool isLoadingAlbum() const;
   bool isLoadingArtist() const;
   bool currentTrackLiked() const;
+  int likesRevision() const { return m_likesRevision; }
+  Q_INVOKABLE bool isTrackLiked(const QString &trackId) const;
   int dislikesRevision() const;
   Q_INVOKABLE bool isTrackDisliked(const QString &trackId) const;
 
@@ -423,6 +431,8 @@ public:
 
   QString currentTrackId() const;
   bool currentTrackLocal() const;
+  QString currentLocalTrackPath() const;
+  QString currentLocalTrackKey() const;
   QString currentTrackTitle() const;
   QString currentTrackArtist() const;
   QString currentTrackArtistId() const;
@@ -469,6 +479,8 @@ signals:
   void currentAlbumChanged();
   void currentArtistChanged();
   void currentTrackChanged();
+  void currentTrackLikedChanged();
+  void likesChanged();
   void dislikesChanged();
 
   void accountChanged();
@@ -568,6 +580,7 @@ private:
   QString m_accountUid;
   QString m_accountName;
   bool m_playAlbumAfterLoad = false;
+  int m_likesRevision = 0;
   int m_dislikesRevision = 0;
   int m_aiRevision = 0;
   int m_censorRevision = 0;

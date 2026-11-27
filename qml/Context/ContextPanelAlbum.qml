@@ -28,12 +28,14 @@ Item {
         border.color: AppTheme.borderSubtle
 
         Column {
+            id: contextBody
             anchors.fill: parent
             anchors.margins: 14
 
             spacing: 12
 
             Label {
+                id: contextHeading
                 width: parent.width
 
                 text: qsTr("Другие альбомы")
@@ -44,6 +46,7 @@ Item {
             }
 
             Label {
+                id: contextSubtitle
                 width: parent.width
 
                 text: qsTr("Другие релизы этого исполнителя")
@@ -54,7 +57,7 @@ Item {
 
             Item {
                 width: parent.width
-                height: parent.height - 70
+                height: Math.max(0, contextBody.height - contextHeading.height - contextSubtitle.height - 2 * contextBody.spacing)
 
                 ListView {
                     id: albumsView

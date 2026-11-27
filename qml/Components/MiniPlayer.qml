@@ -262,7 +262,7 @@ Window {
             spacing: 4
 
             Item {
-                width: parent.width
+                width: Math.max(0, parent.width - 24)
                 height: titleText.height
 
                 Text {

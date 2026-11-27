@@ -28,7 +28,7 @@ public:
   virtual QNetworkReply *getAiLabelProbe(const QString &trackId);
   virtual QNetworkReply *getAiCredits(const QString &trackId);
   virtual QNetworkReply *post(const QString &path, const QJsonObject &body);
-  QNetworkReply *postForm(const QString &path, const QUrlQuery &body);
+  virtual QNetworkReply *postForm(const QString &path, const QUrlQuery &body);
   QNetworkReply *rawPost(const QNetworkRequest &request,
                          const QByteArray &data);
 
