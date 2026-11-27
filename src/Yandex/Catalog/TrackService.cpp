@@ -1,0 +1,1103 @@
+#include "TrackService.h"
+#include "../BoundedReply.h"
+#include "../ReplySlot.h"
+#include "StreamQuality.h"
+#include "Mp3FallbackPolicy.h"
+#include "LosslessDiagnostics.h"
+#include <QDateTime>
+#include <QDebug>
+
+#include "../Auth/YandexAuth.h"
+#include "GeniusLyrics.h"
+#include "../Parsers.h"
+#include "../YandexClient.h"
+
+#include <QCryptographicHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMessageAuthenticationCode>
+#include <QNetworkRequest>
+#include <QNetworkReply>
+#include <QRegularExpression>
+#include <QStringList>
+#include <QUrlQuery>
+#include <QXmlStreamReader>
+
+#include <functional>
+
+namespace {
+constexpr auto DownloadInfoSalt = "XGRlBW9FXlekgbPrRHuSiA";
+constexpr auto FileInfoSecret = "kzqU4XhfCaY6B6JTHODeq5";
+
+// Genius закрыт Cloudflare: без браузерных заголовков приходит
+// 403 challenge вместо JSON и страницы.
+constexpr auto GeniusUserAgent =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+void setGeniusHeaders(QNetworkRequest &request, const QByteArray &accept,
+                      const QByteArray &fetchDest, const QByteArray &fetchMode,
+                      const QByteArray &fetchSite) {
+  request.setRawHeader("User-Agent", GeniusUserAgent);
+  request.setRawHeader("Accept", accept);
+  request.setRawHeader("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8");
+  request.setRawHeader("Sec-Fetch-Dest", fetchDest);
+  request.setRawHeader("Sec-Fetch-Mode", fetchMode);
+  request.setRawHeader("Sec-Fetch-Site", fetchSite);
+  request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                       QNetworkRequest::NoLessSafeRedirectPolicy);
+}
+} // namespace
+
+// TODO(YM-2244): вынести общую проверку trackId (trim + непустой) в YandexServiceBase.
+
+TrackService::TrackService(
+    YandexAuth *auth,
+    QObject *parent)
+    : YandexServiceBase(auth, parent),
+      m_publicNetwork(new QNetworkAccessManager(this)) {
+  connect(
+      m_yandexClient,
+      &YandexClient::playbackReported,
+      this,
+      [this](bool ok) {
+        emit playbackReported(ok);
+      });
+}
+
+void TrackService::loadStreamInfo(const QString &trackId, const QString &quality,
+                                  const QString &requestId, bool allowMp3Fallback) {
+  const QString id = trackId.trimmed();
+  const QString q = StreamQuality::normalize(quality);
+  const auto fail = [this, requestId](const QString &message) {
+    emit streamFailed(requestId, message);
+  };
+  const auto done = [this, requestId, id](const QString &url, const QString &codec, int bitrate) {
+    emit streamResolved(requestId, id, url, codec, bitrate);
+  };
+  if (id.isEmpty() || isLocalTrackId(id) || !ensureAuthenticated()) {
+    fail(QStringLiteral("Track ID or authorization missing"));
+    return;
+  }
+  const auto fallback = [this, id, q, done, fail]() {
+    requestDownloadInfo(id, {}, done, fail, q);
+  };
+  requestRawStream(id, q, requestId, false, done, fail, fallback,
+                   allowMp3Fallback && q == "lossless");
+}
+
+void TrackService::requestRawStream(
+    const QString &id, const QString &q, const QString &requestId, bool compatibleCodecs,
+    const std::function<void(const QString &, const QString &, int)> &done,
+    const std::function<void(const QString &)> &fail,
+    const std::function<void()> &fallback, bool allowMp3Fallback,
+    StreamQuality::Result priorMp3, bool explicitMp3) {
+  const QUrl url = StreamQuality::fileInfoUrl(id, q, QDateTime::currentSecsSinceEpoch(),
+                                            QByteArray(FileInfoSecret), compatibleCodecs);
+  QNetworkRequest request = m_yandexClient->createRequest(QStringLiteral("/get-file-info"));
+  request.setUrl(url);
+  request.setRawHeader("X-Yandex-Music-Client", "YandexMusicDesktopAppWindows/5.95.0");
+  request.setTransferTimeout(15000);
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+  const bool strict = q == "lossless";
+  if (strict) LosslessDiagnostics::append(QStringLiteral("FIX4 REQUEST id=%1 request=%2 codecs=%3 transport=raw")
+      .arg(LosslessDiagnostics::field(id), LosslessDiagnostics::field(requestId),
+           compatibleCodecs ? QStringLiteral("flac,flac-mp4,aac,he-aac,mp3") : QStringLiteral("flac,flac-mp4")));
+  QNetworkReply *reply = boundedReply(m_publicNetwork->get(request),8LL*1024*1024,60000);
+  connect(reply, &QNetworkReply::finished, this,
+          [this, reply, id, q, requestId, strict, compatibleCodecs, done, fail, fallback, allowMp3Fallback, priorMp3, explicitMp3]() {
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const int networkError = static_cast<int>(boundedReplyError(reply));
+    QJsonParseError jsonError;
+    const auto root = QJsonDocument::fromJson(boundedReadAll(reply), &jsonError).object();
+    const auto info = StreamQuality::downloadInfo(root);
+    const auto result = networkError == 0 && status == 200
+        ? StreamQuality::parseRaw(root, q) : StreamQuality::Result{};
+    const QString codec = LosslessDiagnostics::field(info.value("codec").toString());
+    const QString transport = LosslessDiagnostics::field(info.value("transport").toString());
+    const QString serverQuality = LosslessDiagnostics::field(info.value("quality").toString());
+    const auto errorType = LosslessDiagnostics::field(root.value("error").toObject().value("name").toString());
+    if (strict || explicitMp3) LosslessDiagnostics::append(QStringLiteral("RESPONSE id=%1 request=%2 HTTP=%3 net=%4 json=%5 codec=%6 transport=%7 quality=%8 bitrate=%9 api_error=%10 accepted=%11")
+      .arg(LosslessDiagnostics::field(id), LosslessDiagnostics::field(requestId))
+      .arg(status).arg(networkError).arg(static_cast<int>(jsonError.error))
+      .arg(codec, transport, serverQuality).arg(info.value("bitrate").toInt())
+      .arg(errorType).arg(result.url.isEmpty() ? 0 : 1));
+    reply->deleteLater();
+    if (!result.url.isEmpty()) {
+      done(result.url, result.codec, result.bitrate);
+      return;
+    }
+    if (!strict) {
+      if (explicitMp3 && !Mp3FallbackPolicy::canRetry(status, networkError, jsonError.error == QJsonParseError::NoError)) {
+        fail(QStringLiteral("MP3 stream request failed (HTTP %1, net %2)").arg(status).arg(networkError));
+      } else fallback();
+      return;
+    }
+    const auto candidate = StreamQuality::mp3FallbackCandidate(root, allowMp3Fallback,
+        status, networkError, jsonError.error == QJsonParseError::NoError);
+    // One compatibility retry only, not for authorization/network failures.
+    if (!compatibleCodecs && Mp3FallbackPolicy::canRetry(status, networkError, jsonError.error == QJsonParseError::NoError)) {
+      requestRawStream(id, q, requestId, true, done, fail, fallback, allowMp3Fallback, candidate);
+      return;
+    }
+    if (allowMp3Fallback && compatibleCodecs && Mp3FallbackPolicy::canRetry(status, networkError, jsonError.error == QJsonParseError::NoError)) {
+      const auto mp3 = !candidate.url.isEmpty() ? candidate : priorMp3;
+      if (!mp3.url.isEmpty()) {
+        LosslessDiagnostics::append(QStringLiteral("MP3_FALLBACK_SELECTED id=%1 bitrate=%2")
+            .arg(LosslessDiagnostics::field(id)).arg(mp3.bitrate));
+        done(mp3.url, mp3.codec, mp3.bitrate);
+        return;
+      }
+    }
+    // Explicit HQ request: a lossless request need not advertise MP3 at all.
+    if (Mp3FallbackPolicy::canRequestMp3(allowMp3Fallback, compatibleCodecs, status, networkError, jsonError.error == QJsonParseError::NoError)) {
+      LosslessDiagnostics::append(QStringLiteral("MP3_FALLBACK_HQ_REQUEST id=%1").arg(LosslessDiagnostics::field(id)));
+      const auto mp3Done = [done, fail, id](const QString &url, const QString &codec, int bitrate) {
+        const QUrl u(url);
+        if (codec.toLower() != "mp3" || !u.isValid() || u.scheme() != "https" || u.host().isEmpty() || !u.userInfo().isEmpty()) {
+          fail(QStringLiteral("MP3 fallback: no valid HTTPS MP3 stream"));
+          return;
+        }
+        LosslessDiagnostics::append(QStringLiteral("MP3_FALLBACK_SELECTED id=%1 bitrate=%2").arg(LosslessDiagnostics::field(id)).arg(bitrate));
+        done(url, QStringLiteral("mp3"), bitrate);
+      };
+      const auto legacy = [this, id, mp3Done, fail]() {
+        LosslessDiagnostics::append(QStringLiteral("MP3_FALLBACK_LEGACY id=%1").arg(LosslessDiagnostics::field(id)));
+        requestDownloadInfo(id, QStringLiteral("mp3"), mp3Done, fail, QStringLiteral("high"));
+      };
+      requestRawStream(id, QStringLiteral("high"), requestId, false, mp3Done, fail, legacy, false, {}, true);
+      return;
+    }
+    fail(QStringLiteral("Lossless: FLAC недоступен (HTTP %1, кодек %2, транспорт %3). %4 Журнал: YaMusic-lossless.log рядом с EXE.")
+        .arg(status).arg(codec, transport, allowMp3Fallback
+            ? QStringLiteral("Подходящий MP3 не получен.") : QStringLiteral("Переход на MP3 отключён.")));
+  });
+}
+
+void TrackService::loadDownloadMetadata(const QString &trackId, const QString &requestId) {
+  if (isLocalTrackId(trackId) || !ensureAuthenticated()) { emit downloadMetadataReceived(requestId, Track{}); return; }
+  const auto id = trackId.section(':', 0, 0).trimmed();
+  if (!QRegularExpression(QStringLiteral("^[0-9]+$")).match(id).hasMatch()) {
+    emit downloadMetadataReceived(requestId, Track{}); return;
+  }
+  auto *reply = m_yandexClient->get(QStringLiteral("/tracks/") + id);
+  connect(reply, &QNetworkReply::finished, this, [this, reply, id, requestId]() {
+    Track track;
+    if (boundedReplyError(reply) == QNetworkReply::NoError) {
+      const auto result = QJsonDocument::fromJson(boundedReadAll(reply)).object().value("result").toArray();
+      for (const auto &item : result) {
+        const auto candidate = parseTrack(item.toObject());
+        if (candidate.id == id) { track = candidate; break; }
+      }
+    }
+    reply->deleteLater(); emit downloadMetadataReceived(requestId, track);
+  });
+}
+
+// Общая двухшаговая схема получения подписанного URL стрима:
+//   1) GET /tracks/{id}/download-info
+//   2) резолв подписи (host/path/ts/s) и сборка get-mp3-URL
+// onResolved вызывается с финальным URL, кодеком и битрейтом.
+void TrackService::requestDownloadInfo(
+    const QString &trackId,
+    const QString &preferredCodec,
+    const std::function<void(const QString &url, const QString &codec, int bitrateKbps)>
+        &onResolved,
+    const std::function<void(const QString &)> &onError,
+    const QString &quality) {
+  if (!ensureAuthenticated()) {
+    onError(
+        "Токен Яндекс Музыки не установлен");
+    return;
+  }
+
+  const QString trimmedTrackId =
+      trackId.trimmed();
+
+  if (trimmedTrackId.isEmpty()) {
+    onError("Track ID is empty");
+    return;
+  }
+
+  const QString path =
+      "/tracks/" +
+      trimmedTrackId +
+      "/download-info?can_use_streaming=true";
+
+  QNetworkReply *reply =
+      m_yandexClient->get(path);
+
+  connect(
+      reply,
+      &QNetworkReply::finished,
+      this,
+      [this, reply, trimmedTrackId, preferredCodec, onResolved, onError, quality]() {
+        const QByteArray data =
+            boundedReadAll(reply);
+
+        if (boundedReplyError(reply) !=
+            QNetworkReply::NoError) {
+          onError(
+              reply->errorString());
+
+          reply->deleteLater();
+          return;
+        }
+
+        QJsonParseError parseError;
+
+        const QJsonDocument document =
+            QJsonDocument::fromJson(
+                data,
+                &parseError);
+
+        if (parseError.error !=
+                QJsonParseError::NoError ||
+            !document.isObject()) {
+          onError(
+              "Invalid stream information response");
+
+          reply->deleteLater();
+          return;
+        }
+
+        const QJsonObject root =
+            document.object();
+
+        const QJsonArray result =
+            root.value("result").toArray();
+
+        if (result.isEmpty()) {
+          onError(
+              "No streaming variants available");
+
+          reply->deleteLater();
+          return;
+        }
+
+        QList<TrackStreamInfo> streams;
+
+        for (const QJsonValue &value : result) {
+          const QJsonObject obj =
+              value.toObject();
+
+          TrackStreamInfo stream;
+
+          stream.codec =
+              obj.value("codec").toString();
+
+          stream.downloadInfoUrl =
+              obj.value("downloadInfoUrl").toString();
+
+          stream.gain =
+              obj.value("gain").toBool();
+
+          stream.preview =
+              obj.value("preview").toBool();
+
+          stream.direct =
+              obj.value("direct").toBool();
+
+          stream.bitrateInKbps =
+              obj.value("bitrateInKbps").toInt();
+
+          if (!stream.downloadInfoUrl.isEmpty())
+            streams.append(stream);
+        }
+
+        if (streams.isEmpty()) {
+          onError(
+              "No valid streaming variants available");
+
+          reply->deleteLater();
+          return;
+        }
+
+        emit streamInfoReceived(streams);
+
+        const TrackStreamInfo bestStream = StreamQuality::select(streams, quality, preferredCodec);
+
+        if (bestStream.downloadInfoUrl.isEmpty()) {
+          onError(
+              "Unable to select streaming variant");
+
+          reply->deleteLater();
+          return;
+        }
+
+        resolveStream(
+            trimmedTrackId,
+            bestStream,
+            [onResolved, bestStream](
+                const QString &url) {
+              if (onResolved)
+                onResolved(url, bestStream.codec, bestStream.bitrateInKbps);
+            }, onError);
+
+        reply->deleteLater();
+      });
+}
+
+void TrackService::resolveStream(
+    const QString &trackId,
+    const TrackStreamInfo &stream,
+    const std::function<void(const QString &url)> &onResolved,
+    const std::function<void(const QString &)> &onError) {
+  if (stream.downloadInfoUrl.isEmpty()) {
+    onError(
+        "Download info URL is empty");
+    return;
+  }
+
+  QNetworkReply *reply =
+      m_yandexClient->get(
+          stream.downloadInfoUrl);
+
+  connect(
+      reply,
+      &QNetworkReply::finished,
+      this,
+      [reply, onResolved, onError]() {
+        const QByteArray data =
+            boundedReadAll(reply);
+
+        if (boundedReplyError(reply) !=
+            QNetworkReply::NoError) {
+          onError(
+              reply->errorString());
+
+          reply->deleteLater();
+          return;
+        }
+
+        if (data.isEmpty()) {
+          onError(
+              "Empty download-info response");
+
+          reply->deleteLater();
+          return;
+        }
+
+        QXmlStreamReader xml(data);
+
+        QString host;
+        QString path;
+        QString ts;
+        QString signature;
+
+        while (!xml.atEnd()) {
+          xml.readNext();
+
+          if (!xml.isStartElement())
+            continue;
+
+          const QString elementName =
+              xml.name().toString();
+
+          if (elementName == "host") {
+            host = xml.readElementText();
+          } else if (elementName == "path") {
+            path = xml.readElementText();
+          } else if (elementName == "ts") {
+            ts = xml.readElementText();
+          } else if (elementName == "s") {
+            signature = xml.readElementText();
+          }
+        }
+
+        if (xml.hasError()) {
+          onError(
+              "Invalid download-info XML");
+
+          reply->deleteLater();
+          return;
+        }
+
+        host = host.trimmed();
+        path = path.trimmed();
+        ts = ts.trimmed();
+        signature = signature.trimmed();
+
+        if (host.isEmpty() ||
+            path.isEmpty() ||
+            ts.isEmpty() ||
+            signature.isEmpty()) {
+          onError(
+              "Incomplete download-info response");
+
+          reply->deleteLater();
+          return;
+        }
+
+        QString pathForHash = path;
+
+        if (pathForHash.startsWith('/'))
+          pathForHash.remove(0, 1);
+
+        const QByteArray hashSource =
+            QByteArray(DownloadInfoSalt) +
+            pathForHash.toUtf8() +
+            signature.toUtf8();
+
+        const QByteArray hash =
+            QCryptographicHash::hash(
+                hashSource,
+                QCryptographicHash::Md5);
+
+        const QString sign =
+            QString::fromLatin1(
+                hash.toHex());
+
+        const QString streamUrl =
+            QStringLiteral(
+                "https://%1/get-mp3/%2/%3%4")
+                .arg(host)
+                .arg(sign)
+                .arg(ts)
+                .arg(path);
+
+        if (onResolved)
+          onResolved(streamUrl);
+
+        reply->deleteLater();
+      });
+}
+
+// Парсит LRC: [mm:ss.xx] строка, попутно сохраняя
+// полный текст без таймингов в fullText.
+void TrackService::parseLrc(
+    const QString &lrcText,
+    TrackSupplementary &out) const {
+  const QStringList rawLines =
+      lrcText.split('\n');
+
+  QStringList plainLines;
+
+  // [mm:ss.xx] или [mm:ss.xxx]
+  static const QRegularExpression timeRe(
+      "^\\[(\\d{1,2}):(\\d{1,2})(?:\\.(\\d{1,3}))?\\]\\s*(.*)$");
+
+  for (const QString &rawLine : rawLines) {
+    const QString line =
+        rawLine.trimmed();
+
+    if (line.isEmpty())
+      continue;
+
+    const QRegularExpressionMatch match =
+        timeRe.match(line);
+
+    if (!match.hasMatch()) {
+      if (!line.startsWith('[')) {
+        plainLines.append(line);
+      }
+
+      continue;
+    }
+
+    const int minutes =
+        match.captured(1).toInt();
+
+    const int seconds =
+        match.captured(2).toInt();
+
+    int millis = 0;
+
+    const QString frac =
+        match.captured(3);
+
+    if (!frac.isEmpty()) {
+      QString padded = frac;
+
+      while (padded.size() < 3)
+        padded.append('0');
+
+      millis =
+          padded.left(3).toInt();
+    }
+
+    const QString text =
+        match.captured(4).trimmed();
+
+    if (text.isEmpty())
+      continue;
+
+    LyricLine lyricLine;
+
+    lyricLine.timestampMs =
+        static_cast<qint64>(minutes) * 60000 +
+        static_cast<qint64>(seconds) * 1000 +
+        millis;
+
+    lyricLine.text = text;
+
+    out.lines.append(lyricLine);
+    plainLines.append(text);
+  }
+
+  if (!plainLines.isEmpty()) {
+    out.fullText =
+        plainLines.join('\n').trimmed();
+  }
+}
+
+void TrackService::reportPlayback(
+    const QString &trackId,
+    const QString &albumId,
+    const QString &uid,
+    int trackLengthSeconds,
+    int playedSeconds,
+    int endPositionSeconds) {
+  if (isLocalTrackId(trackId) || !ensureAuthenticated())
+    return;
+
+  if (trackId.trimmed().isEmpty() ||
+      uid.trimmed().isEmpty()) {
+    return;
+  }
+
+  m_yandexClient->reportPlayback(
+      trackId.trimmed(),
+      albumId.trimmed(),
+      uid.trimmed(),
+      trackLengthSeconds,
+      playedSeconds,
+      endPositionSeconds);
+}
+
+void TrackService::cancelSimilarTracks() { ReplySlot::cancel(m_similarReply); }
+
+void TrackService::loadSimilarTracks(
+    const QString &trackId) {
+  cancelSimilarTracks();
+  if (isLocalTrackId(trackId)) return;
+  if (!ensureAuthenticated()) {
+    emit errorOccurred(
+        "Токен Яндекс Музыки не установлен");
+    return;
+  }
+
+  const QString trimmedTrackId =
+      trackId.trimmed();
+
+  if (trimmedTrackId.isEmpty()) {
+    emit errorOccurred("Track ID is empty");
+    return;
+  }
+
+  const QString path =
+      "/tracks/" +
+      trimmedTrackId +
+      "/similar";
+
+  QNetworkReply *reply =
+      m_yandexClient->get(path);
+  m_similarReply = reply;
+
+  connect(
+      reply,
+      &QNetworkReply::finished,
+      this,
+      [this, reply, trimmedTrackId]() {
+        if (m_similarReply != reply) { reply->deleteLater(); return; }
+        m_similarReply.clear();
+        const QByteArray data =
+            boundedReadAll(reply);
+
+        if (boundedReplyError(reply) !=
+            QNetworkReply::NoError) {
+          emit errorOccurred(
+              reply->errorString());
+
+          reply->deleteLater();
+          return;
+        }
+
+        QJsonParseError parseError;
+
+        const QJsonDocument document =
+            QJsonDocument::fromJson(
+                data,
+                &parseError);
+
+        if (parseError.error !=
+                QJsonParseError::NoError ||
+            !document.isObject()) {
+          emit errorOccurred(
+              "Invalid similar tracks response");
+
+          reply->deleteLater();
+          return;
+        }
+
+        const QJsonObject root =
+            document.object();
+
+        const QJsonValue resultVal =
+            root.value("result");
+
+        QJsonArray trackArray;
+
+        if (resultVal.isArray()) {
+          trackArray =
+              resultVal.toArray();
+        } else if (resultVal.isObject()) {
+          const QJsonObject resultObj =
+              resultVal.toObject();
+
+          if (resultObj.contains(
+                  "similarTracks")) {
+            trackArray =
+                resultObj.value(
+                    "similarTracks")
+                    .toArray();
+          } else {
+            trackArray =
+                resultObj.value("tracks")
+                    .toArray();
+          }
+        }
+
+        const QList<Track> tracks =
+            parseTrackArray(trackArray);
+
+        reply->deleteLater();
+
+        emit similarTracksReceived(trimmedTrackId, tracks);
+      });
+}
+QString TrackService::lyricsSign(qint64 ts, const QString &trackId, const QString &format) {
+  // Подпись для /tracks/{id}/lyrics — как в клиентах Яндекса.
+  const QByteArray message =
+      QByteArray::number(ts) + trackId.toUtf8() + format.toUtf8() +
+      QByteArray(FileInfoSecret);
+  QMessageAuthenticationCode hmac(QCryptographicHash::Sha256, QByteArray(FileInfoSecret));
+  hmac.addData(message);
+  return hmac.result().toBase64(QByteArray::OmitTrailingEquals);
+}
+
+void TrackService::requestYandexLrc(
+    const QString &trackId,
+    const std::function<void(const QString &lrcText)> &onOk,
+    const std::function<void()> &onFail) {
+  if (!ensureAuthenticated()) {
+    if (onFail) onFail();
+    return;
+  }
+  const QString id = trackId.trimmed();
+  if (id.isEmpty()) {
+    if (onFail) onFail();
+    return;
+  }
+
+  const QString format = QStringLiteral("LRC");
+  const qint64 ts = QDateTime::currentSecsSinceEpoch();
+  const QString sign = lyricsSign(ts, id, format);
+
+  QUrlQuery query;
+  query.addQueryItem("format", format);
+  query.addQueryItem("timeStamp", QString::number(ts));
+  query.addQueryItem("sign", sign);
+
+  const QString path = QStringLiteral("/tracks/%1/lyrics?%2")
+                           .arg(id, query.toString(QUrl::FullyEncoded));
+  QNetworkReply *reply = m_yandexClient->get(path);
+  if (reply == nullptr) {
+    if (onFail) onFail();
+    return;
+  }
+
+  connect(reply, &QNetworkReply::finished, this,
+          [this, reply, id, onOk, onFail]() {
+            const QByteArray data = boundedReadAll(reply);
+            const bool ok = (boundedReplyError(reply) == QNetworkReply::NoError);
+            reply->deleteLater();
+            if (!ok || data.isEmpty()) {
+              if (onFail) onFail();
+              return;
+            }
+            QJsonParseError parseError;
+            const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
+            if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+              if (onFail) onFail();
+              return;
+            }
+            const QJsonObject result = unwrapResult(doc);
+            const QString lrc = result.value("lyrics").toString().trimmed();
+            const QString full = result.value("fullLyrics").toString().trimmed();
+            const QString text = !lrc.isEmpty() ? lrc : full;
+            if (text.isEmpty()) {
+              if (onFail) onFail();
+              return;
+            }
+            if (onOk) onOk(text);
+          });
+}
+
+namespace {
+
+// Нормализация для сопоставления: нижний регистр, только буквы/цифры,
+// содержимое скобок отбрасывается (как в LRCLIB-клиентах).
+QString lrcLibNorm(const QString &value) {
+  QString out;
+  out.reserve(value.size());
+
+  int skip = 0;
+
+  for (const QChar ch : value) {
+    if (ch == QLatin1Char('(') || ch == QLatin1Char('[')) {
+      ++skip;
+    } else if (ch == QLatin1Char(')') || ch == QLatin1Char(']')) {
+      if (skip > 0) --skip;
+    } else if (skip > 0) {
+      continue;
+    } else if (ch.isLetterOrNumber()) {
+      out.append(ch.toLower());
+    }
+  }
+
+  if (out.isEmpty()) {
+    return value.trimmed().toLower();
+  }
+
+  return out;
+}
+
+// Скоринг кандидата LRCLIB: название, исполнитель, длительность, наличие
+// таймингов. Значения title/artist ожидаются уже нормализованными.
+int lrcLibScore(const QString &wantTitle, const QString &wantArtist,
+                int wantDurationSec, const QString &gotTitle,
+                const QString &gotArtist, double gotDuration, bool synced) {
+  int points = 0;
+
+  if (!wantTitle.isEmpty() && !gotTitle.isEmpty()) {
+    if (gotTitle == wantTitle) {
+      points += 4;
+    } else if (gotTitle.contains(wantTitle) || wantTitle.contains(gotTitle)) {
+      points += 2;
+    } else {
+      points -= 3;
+    }
+  }
+
+  if (!wantArtist.isEmpty() && !gotArtist.isEmpty()) {
+    if (gotArtist == wantArtist) {
+      points += 3;
+    } else if (gotArtist.contains(wantArtist) || wantArtist.contains(gotArtist)) {
+      points += 2;
+    } else {
+      points -= 2;
+    }
+  }
+
+  if (wantDurationSec > 0 && gotDuration > 0.0) {
+    const double diff =
+        qAbs(static_cast<double>(wantDurationSec) - gotDuration);
+
+    if (diff <= 3.0) {
+      points += 3;
+    } else if (diff <= 8.0) {
+      points += 1;
+    } else if (diff > 25.0) {
+      points -= 3;
+    }
+  }
+
+  if (synced) {
+    points += 1;
+  }
+
+  return points;
+}
+
+} // namespace
+
+void TrackService::requestLrcLib(
+    const QString &title, const QString &artist, int durationSec,
+    const std::function<void(const QString &lrcText)> &onOk,
+    const std::function<void()> &onFail) {
+  QUrl url(QStringLiteral("https://lrclib.net/api/get"));
+  QUrlQuery query;
+  if (!artist.isEmpty()) query.addQueryItem("artist_name", artist);
+  if (!title.isEmpty()) query.addQueryItem("track_name", title);
+  if (durationSec > 0) query.addQueryItem("duration", QString::number(durationSec));
+  url.setQuery(query);
+
+  QNetworkRequest request(url);
+  request.setTransferTimeout(30000);
+  request.setRawHeader("Lrclib-Client", "YaMusic/1.0 (Qt)");
+  request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+  QNetworkReply *reply = boundedReply(m_publicNetwork->get(request),8LL*1024*1024,60000);
+
+  connect(reply, &QNetworkReply::finished, this,
+          [this, reply, title, artist, durationSec, onOk, onFail]() {
+            const QByteArray data = boundedReadAll(reply);
+            const bool ok = (boundedReplyError(reply) == QNetworkReply::NoError);
+            reply->deleteLater();
+
+            // Точного совпадения нет — пробуем поиск со скорингом.
+            const auto fallback = [this, title, artist, durationSec, onOk, onFail]() {
+              requestLrcLibSearch(title, artist, durationSec, onOk, onFail);
+            };
+
+            if (!ok || data.isEmpty()) {
+              fallback();
+              return;
+            }
+            QJsonParseError parseError;
+            const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
+            if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+              fallback();
+              return;
+            }
+            const QJsonObject obj = doc.object();
+            const QString synced = obj.value("syncedLyrics").toString().trimmed();
+            const QString plain = obj.value("plainLyrics").toString().trimmed();
+            const QString text = !synced.isEmpty() ? synced : plain;
+            if (text.isEmpty()) {
+              fallback();
+              return;
+            }
+            if (onOk) onOk(text);
+          });
+}
+
+void TrackService::requestLrcLibSearch(
+    const QString &title, const QString &artist, int durationSec,
+    const std::function<void(const QString &lrcText)> &onOk,
+    const std::function<void()> &onFail) {
+  QUrl url(QStringLiteral("https://lrclib.net/api/search"));
+  QUrlQuery query;
+  if (!title.isEmpty()) query.addQueryItem("track_name", title);
+  if (!artist.isEmpty()) query.addQueryItem("artist_name", artist);
+  url.setQuery(query);
+
+  QNetworkRequest request(url);
+  request.setTransferTimeout(30000);
+  request.setRawHeader("Lrclib-Client", "YaMusic/1.0 (Qt)");
+  request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+  QNetworkReply *reply = boundedReply(m_publicNetwork->get(request),8LL*1024*1024,60000);
+
+  connect(reply, &QNetworkReply::finished, this,
+          [this, reply, title, artist, durationSec, onOk, onFail]() {
+            const QByteArray data = boundedReadAll(reply);
+            const bool ok = (boundedReplyError(reply) == QNetworkReply::NoError);
+            reply->deleteLater();
+            if (!ok || data.isEmpty()) {
+              if (onFail) onFail();
+              return;
+            }
+
+            QJsonParseError parseError;
+            const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
+            if (parseError.error != QJsonParseError::NoError || !doc.isArray()) {
+              if (onFail) onFail();
+              return;
+            }
+
+            const QString wantTitle = lrcLibNorm(title);
+            const QString wantArtist = lrcLibNorm(artist);
+
+            int bestScore = 0;
+            QString bestText;
+
+            for (const QJsonValue &value : doc.array()) {
+              if (!value.isObject())
+                continue;
+
+              const QJsonObject item = value.toObject();
+
+              const QString synced =
+                  item.value("syncedLyrics").toString().trimmed();
+              const QString plain =
+                  item.value("plainLyrics").toString().trimmed();
+              const QString text = !synced.isEmpty() ? synced : plain;
+              if (text.isEmpty())
+                continue;
+
+              const int score = lrcLibScore(
+                  wantTitle, wantArtist, durationSec,
+                  lrcLibNorm(item.value("trackName").toString()),
+                  lrcLibNorm(item.value("artistName").toString()),
+                  item.value("duration").toDouble(0.0), !synced.isEmpty());
+
+              if (score < 3 || score <= bestScore)
+                continue;
+
+              bestScore = score;
+              bestText = text;
+            }
+
+            if (bestText.isEmpty()) {
+              if (onFail) onFail();
+              return;
+            }
+
+            if (onOk) onOk(bestText);
+          });
+}
+
+void TrackService::requestGenius(
+    const QString &title, const QString &artist,
+    const std::function<void(const QString &plainText)> &onOk,
+    const std::function<void()> &onFail) {
+  if (title.trimmed().isEmpty()) {
+    if (onFail) onFail();
+    return;
+  }
+
+  QUrl url(QStringLiteral("https://genius.com/api/search/multi"));
+  QUrlQuery query;
+  query.addQueryItem("per_page", "5");
+  query.addQueryItem("q", (title + ' ' + artist).trimmed());
+  url.setQuery(query);
+
+  QNetworkRequest request(url);
+  request.setTransferTimeout(30000);
+  setGeniusHeaders(request, "application/json, text/plain, */*", "empty", "cors",
+                   "same-origin");
+  request.setRawHeader("x-requested-with", "XMLHttpRequest");
+  request.setRawHeader("Referer", "https://genius.com/");
+  QNetworkReply *reply = boundedReply(m_publicNetwork->get(request),8LL*1024*1024,60000);
+
+  connect(reply, &QNetworkReply::finished, this,
+          [this, reply, title, artist, onOk, onFail]() {
+            const QByteArray data = boundedReadAll(reply);
+            const bool ok = (boundedReplyError(reply) == QNetworkReply::NoError);
+            reply->deleteLater();
+            if (!ok || data.isEmpty()) {
+              if (onFail) onFail();
+              return;
+            }
+
+            QJsonParseError parseError;
+            const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
+            if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+              if (onFail) onFail();
+              return;
+            }
+
+            const QString wantTitle = lrcLibNorm(title);
+            const QString wantArtist = lrcLibNorm(artist);
+
+            int bestScore = 0;
+            QString bestUrl;
+
+            for (const QJsonValue &sectionValue :
+                 doc.object().value("response").toObject().value("sections").toArray()) {
+              const QJsonObject section = sectionValue.toObject();
+              if (section.value("type").toString() != QLatin1String("song"))
+                continue;
+
+              for (const QJsonValue &hitValue : section.value("hits").toArray()) {
+                const QJsonObject result =
+                    hitValue.toObject().value("result").toObject();
+                const QString songUrl = result.value("url").toString();
+                if (songUrl.isEmpty())
+                  continue;
+
+                const QString hitTitle =
+                    lrcLibNorm(result.value("title").toString());
+                const QString hitArtist = lrcLibNorm(
+                    result.value("primary_artist").toObject().value("name").toString());
+
+                int score = 0;
+                if (!wantTitle.isEmpty() && hitTitle == wantTitle) {
+                  score += 3;
+                } else if (!wantTitle.isEmpty() &&
+                           (hitTitle.contains(wantTitle) || wantTitle.contains(hitTitle))) {
+                  score += 1;
+                }
+                if (!wantArtist.isEmpty() &&
+                    (hitArtist == wantArtist || hitArtist.contains(wantArtist) ||
+                     wantArtist.contains(hitArtist))) {
+                  score += 2;
+                }
+
+                if (score > bestScore) {
+                  bestScore = score;
+                  bestUrl = songUrl;
+                }
+              }
+            }
+
+            if (bestScore < 2 || bestUrl.isEmpty()) {
+              if (onFail) onFail();
+              return;
+            }
+
+            requestGeniusPage(bestUrl, onOk, onFail);
+          });
+}
+
+void TrackService::requestGeniusPage(
+    const QString &pageUrl,
+    const std::function<void(const QString &plainText)> &onOk,
+    const std::function<void()> &onFail) {
+  QNetworkRequest request((QUrl(pageUrl)));
+  request.setTransferTimeout(30000);
+  setGeniusHeaders(request, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                   "document", "navigate", "none");
+  request.setRawHeader("Upgrade-Insecure-Requests", "1");
+  QNetworkReply *reply = boundedReply(m_publicNetwork->get(request),8LL*1024*1024,60000);
+
+  connect(reply, &QNetworkReply::finished, this, [reply, onOk, onFail]() {
+    const QByteArray data = boundedReadAll(reply);
+    const bool ok = (boundedReplyError(reply) == QNetworkReply::NoError);
+    reply->deleteLater();
+    if (!ok || data.isEmpty()) {
+      if (onFail) onFail();
+      return;
+    }
+
+    const QString text = geniusLyricsFromHtml(QString::fromUtf8(data));
+    if (text.isEmpty()) {
+      if (onFail) onFail();
+      return;
+    }
+    if (onOk) onOk(text);
+  });
+}
+
+void TrackService::emitSupplement(const TrackSupplementary &supplement) {
+  emit supplementReceived(supplement);
+}
+
+void TrackService::loadSyncLyrics(const QString &trackId, const QString &title,
+                                  const QString &artist, qint64 durationMs) {
+  const QString id = trackId.trimmed();
+  if (isLocalTrackId(id)) return;
+  if (id.isEmpty()) {
+    emit errorOccurred("Track ID is empty");
+    return;
+  }
+
+  const int durationSec =
+      durationMs > 0 ? static_cast<int>((durationMs + 500) / 1000) : 0;
+
+  auto makeSupplement = [this, id](const QString &lrcText) {
+    TrackSupplementary supplement;
+    supplement.trackId = id;
+    parseLrc(lrcText, supplement);
+    if (supplement.fullText.isEmpty()) {
+      supplement.fullText = lrcText.trimmed();
+    }
+    emitSupplement(supplement);
+  };
+
+  requestYandexLrc(
+      id,
+      makeSupplement,
+      [this, id, title, artist, durationSec, makeSupplement]() {
+        // Яндекса нет — пробуем публичную базу LRCLIB.
+        requestLrcLib(title, artist, durationSec, makeSupplement, [this, id, title, artist,
+                                                                  makeSupplement]() {
+          // Последний источник — Genius, только plain text без таймингов.
+          requestGenius(title, artist, makeSupplement, [this, id]() {
+            emit errorOccurred("Текст для трека не найден");
+          });
+        });
+      });
+}

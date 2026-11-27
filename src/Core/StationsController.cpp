@@ -1,0 +1,452 @@
+#include "StationsController.h"
+#include "../Playback/PlaybackController.h"
+#include "../Player/PlayerService.h"
+#include "../Queue/QueueService.h"
+#include "../Yandex/Catalog/StationService.h"
+
+StationsController::StationsController(StationService *stationService,
+                                       PlaybackController *playbackController,
+                                       PlayerService *playerService, QObject *parent)
+    : QObject(parent), m_stationService(stationService),
+      m_playbackController(playbackController), m_playerService(playerService),
+      m_tracksModel(new GenreStationModel(this)) {
+  Q_ASSERT(m_stationService != nullptr);
+  Q_ASSERT(m_playbackController != nullptr);
+  Q_ASSERT(m_playerService != nullptr);
+
+  connect(m_stationService, &StationService::stationsReceived, this,
+          [this](const QList<Station> &stations) {
+            m_loading = false;
+            emit loadingChanged();
+            rebuildGroups(stations);
+          });
+
+  connect(m_stationService, &StationService::sessionStarted, this,
+          [this](const QString &, const QString &, const QList<Track> &tracks) {
+            if (!m_stationLoading) return;
+            m_stationLoading = false;
+            m_stationActive = true;
+            emit stationLoadingChanged();
+            QueueService *queue = m_playbackController->queueService();
+            queue->clear();
+            queue->clearSource();
+            queue->setRepeatMode(QueueService::RepeatOff);
+            queue->setShuffleEnabled(false);
+            m_queuedTrackIds.clear();
+            m_queueTokens.clear();
+            m_currentStationTrackId.clear();
+            m_stationTrackStarted = false;
+            m_stationPlaying = false;
+            m_stationNeedsResume = false;
+            m_tracksModel->clear();
+            appendTrackBatch(tracks);
+          });
+
+  connect(m_stationService, &StationService::moreSessionTracksReceived, this,
+          [this](const QString &, const QList<Track> &tracks) {
+            m_stationLoading = false;
+            emit stationLoadingChanged();
+            if (!m_stationActive || !isStationSource()) return;
+            appendTrackBatch(tracks);
+          });
+
+  connect(m_stationService, &StationService::feedbackFailed, this, &StationsController::statusChanged);
+  connect(m_stationService, &StationService::stationListFailed, this, [this](const QString &message) {
+    m_loading = false; emit loadingChanged(); emit statusChanged(message);
+  });
+  connect(m_stationService, &StationService::errorOccurred, this,
+          [this](const QString &message) {
+            m_stationLoading = false;
+            emit stationLoadingChanged();
+            emit statusChanged(message);
+          });
+
+  // Фидбек ротора: trackStarted / trackFinished по границам трека.
+  connect(m_playerService, &PlayerService::playbackStarted, this, [this]() {
+    if (!m_stationActive || !isStationSource()) return;
+    if (m_currentStationTrackId.isEmpty()) return;
+    if (m_stationTrackStarted) return;
+    m_stationTrackStarted = true;
+    m_stationService->sendStationFeedback("trackStarted", m_currentStationTrackId, 0);
+  });
+
+  const auto cancelPending = [this]() {
+    if (!m_stationLoading) return;
+    if (!m_stationActive || !isStationSource()) {
+      m_stationService->cancelSession();
+      m_stationActive = false;
+    } else {
+      m_stationService->cancelContinuation();
+    }
+    m_stationLoading = false;
+    m_stationNeedsResume = false;
+    emit stationLoadingChanged();
+  };
+  connect(m_playbackController, &PlaybackController::playbackIntentCancelled, this, cancelPending);
+  connect(m_playbackController, &PlaybackController::currentTrackChanged, this, [this, cancelPending]() {
+    if (m_stationLoading && (!m_stationActive || !isStationSource())) cancelPending();
+    if (!isStationSource()) {
+      m_stationActive = false;
+      m_stationService->cancelSession();
+      return;
+    }
+    if (!m_stationActive) return;
+    const Track current = m_playbackController->queueService()->currentTrack();
+    if (current.id.isEmpty()) return;
+    if (m_currentStationTrackId == current.id) return;
+    m_currentStationTrackId = current.id;
+    m_stationTrackStarted = false;
+  });
+
+  connect(m_playerService, &PlayerService::playbackAboutToFinish, this, [this]() {
+    if (!m_stationActive || !isStationSource()) return;
+    const QString finishedId = m_currentStationTrackId;
+    const bool wasStarted = m_stationTrackStarted;
+    const qint64 playedSeconds = m_playerService->listenedMs() / 1000;
+    if (wasStarted) {
+      m_stationService->sendStationFeedback("trackFinished", finishedId, playedSeconds);
+    }
+    m_stationTrackStarted = false;
+  });
+}
+
+bool StationsController::isStationSource() const {
+  return m_playbackController->queueService()->sourceType() == "station";
+}
+
+QString StationsController::labelForType(const QString &type) {
+  const QString t = type.trimmed();
+  if (t == "user") return "Мои станции";
+  if (t == "genre") return "Жанры";
+  if (t == "editorial") return "Подборки";
+  if (t == "personal") return "Персональное";
+  if (t == "mood") return "Настроение";
+  if (t == "mix-by-mood") return "Миксы по настроению";
+  if (t == "activity") return "Активность";
+  if (t == "mix-by-activity") return "Миксы по активности";
+  if (t == "epoch") return "Эпохи";
+  if (t == "decade") return "Десятилетия";
+  if (t == "language") return "Язык";
+  if (t == "local-language") return "Языки";
+  if (t == "tempo") return "Темп";
+  if (t == "mix-by-tempo") return "Миксы по темпу";
+  if (t == "mix-by-genre") return "Миксы по жанрам";
+  if (t == "mix-by-micro-genre") return "Миксы по микрожанрам";
+  if (t == "micro-genre") return "Микрожанры";
+  if (t == "author") return "Авторы";
+  if (t == "diversity") return "Разнообразие";
+  return t;
+}
+
+int StationsController::typeOrder(const QString &type) {
+  const QString t = type.trimmed();
+  if (t == "user") return 0;
+  if (t == "genre") return 1;
+  if (t == "editorial") return 2;
+  if (t == "personal") return 3;
+  if (t == "mood") return 4;
+  if (t == "activity") return 5;
+  if (t == "epoch") return 6;
+  if (t == "decade") return 7;
+  if (t == "language" || t == "local-language") return 8;
+  if (t == "tempo") return 9;
+  if (t == "mix-by-mood") return 10;
+  if (t == "mix-by-genre") return 11;
+  if (t == "mix-by-micro-genre") return 12;
+  if (t == "mix-by-activity") return 13;
+  if (t == "mix-by-tempo") return 14;
+  if (t == "micro-genre") return 15;
+  if (t == "author") return 16;
+  if (t == "diversity") return 17;
+  return 100;
+}
+
+QVariantMap StationsController::stationToMap(const Station &station) const {
+  QVariantMap map;
+  map.insert("type", station.type);
+  map.insert("tag", station.tag);
+  map.insert("title", station.name);
+  map.insert("imageUrl", station.imageUrl);
+  map.insert("backgroundColor", station.backgroundColor);
+  return map;
+}
+
+void StationsController::rebuildGroups(const QList<Station> &stations) {
+  QMap<QString, QList<Station>> byType;
+
+  for (const Station &station : stations) {
+    if (byType.contains(station.type)) {
+      byType[station.type].append(station);
+    } else {
+      byType.insert(station.type, {station});
+    }
+  }
+
+  QStringList types = byType.keys();
+  std::sort(types.begin(), types.end(), [](const QString &a, const QString &b) {
+    const int orderA = typeOrder(a);
+    const int orderB = typeOrder(b);
+    if (orderA != orderB) return orderA < orderB;
+    return a < b;
+  });
+
+  QVariantList groups;
+
+  for (const QString &type : types) {
+    QVariantMap group;
+    group.insert("type", type);
+    group.insert("label", labelForType(type));
+
+    QVariantList items;
+    for (const Station &station : byType.value(type)) {
+      items.append(stationToMap(station));
+    }
+    group.insert("items", items);
+    groups.append(group);
+  }
+
+  m_groups = groups;
+  emit groupsChanged();
+  emit statusChanged(QStringLiteral("Станции: %1").arg(stations.size()));
+}
+
+void StationsController::loadStations() {
+  if (m_loading) {
+    return;
+  }
+
+  m_loading = true;
+  emit loadingChanged();
+  emit statusChanged("Загрузка станций...");
+  m_stationService->loadStations();
+}
+
+void StationsController::selectStation(const QString &type, const QString &tag,
+                                       const QString &title) {
+  const QString stationType = type.trimmed();
+  const QString stationTag = tag.trimmed();
+
+  if (stationType.isEmpty() || stationTag.isEmpty()) {
+    return;
+  }
+
+  m_stationActive = false;
+  m_stationLoading = true;
+  m_stationTitle = title;
+  m_trackWave = false;
+  m_trackWaveSeedId.clear();
+  emit stationLoadingChanged();
+  emit statusChanged(QStringLiteral("Запуск станции: %1").arg(title));
+  m_stationService->startStationSession(stationType, stationTag);
+}
+
+void StationsController::startTrackWave(const QString &trackId, const QString &title) {
+  const QString id = trackId.trimmed();
+
+  if (id.isEmpty()) {
+    emit statusChanged("Некорректный трек для волны");
+    return;
+  }
+
+  m_stationActive = false;
+  m_stationLoading = true;
+  m_trackWave = true;
+  m_trackWaveSeedId = id;
+  m_stationTitle = title.trimmed();
+  emit stationLoadingChanged();
+  emit statusChanged(QStringLiteral("Запуск волны по треку: %1").arg(m_stationTitle));
+  m_stationService->startTrackWaveSession(id);
+}
+
+QString StationsController::sourceLabel() const {
+  if (m_trackWave) {
+    return QStringLiteral("Волна по «%1»").arg(m_stationTitle);
+  }
+
+  return QStringLiteral("Станция: %1").arg(m_stationTitle);
+}
+
+void StationsController::appendTrackBatch(const QList<Track> &tracks) {
+  QueueService *queue = m_playbackController->queueService();
+  QList<Track> toAdd;
+
+  for (const Track &track : tracks) {
+    if (track.id.isEmpty()) continue;
+    if (m_trackWave && track.id == m_trackWaveSeedId) continue;
+    if (m_queuedTrackIds.contains(track.id)) continue;
+    m_queuedTrackIds.insert(track.id);
+
+    const QString albumId =
+        track.albums.isEmpty() ? QString() : track.albums.first().id;
+    const QString token =
+        albumId.isEmpty() ? track.id : QStringLiteral("%1:%2").arg(track.id, albumId);
+    m_queueTokens.append(token);
+
+    toAdd.append(track);
+  }
+
+  if (toAdd.isEmpty()) {
+    m_stationNeedsResume = false;
+    if (!m_stationPlaying) m_stationActive = false;
+    emit statusChanged(QStringLiteral("Станция не вернула новых треков"));
+    return;
+  }
+
+  for (const Track &track : toAdd) {
+    queue->addTrack(track);
+  }
+  queue->setSource(sourceLabel(), "station");
+  m_tracksModel->appendTracks(toAdd);
+  tryAdvanceStation();
+}
+
+void StationsController::tryAdvanceStation() {
+  QueueService *queue = m_playbackController->queueService();
+
+  if (!m_stationPlaying) {
+    if (queue->count() <= 0) {
+      return;
+    }
+    m_stationPlaying = true;
+    m_stationNeedsResume = false;
+    if (!queue->setCurrentIndex(0)) {
+      m_stationPlaying = false;
+      return;
+    }
+    const Track first = queue->currentTrack();
+    if (first.id.isEmpty()) {
+      m_stationPlaying = false;
+      return;
+    }
+    m_playbackController->playTrack(first);
+    emit statusChanged(m_trackWave
+                           ? QStringLiteral("Играет волна по «%1»").arg(m_stationTitle)
+                           : QStringLiteral("Играет станция: %1").arg(m_stationTitle));
+    return;
+  }
+
+  if (!m_stationNeedsResume) {
+    return;
+  }
+
+  m_stationNeedsResume = false;
+
+  if (queue->hasNext()) {
+    queue->next();
+    const Track next = queue->currentTrack();
+    if (!next.id.isEmpty()) {
+      m_playbackController->playTrack(next);
+    }
+    return;
+  }
+
+  m_stationNeedsResume = true;
+}
+
+void StationsController::handleStationPlaylistExhausted() {
+  if (!m_stationActive) {
+    return;
+  }
+
+  if (m_stationLoading) {
+    m_stationNeedsResume = true;
+    return;
+  }
+
+  if (m_queueTokens.isEmpty()) {
+    m_stationActive = false;
+    emit statusChanged("Станция не дала треков");
+    return;
+  }
+
+  m_stationNeedsResume = true;
+  m_stationLoading = true;
+  emit stationLoadingChanged();
+  emit statusChanged("Загрузка следующих треков станции...");
+  m_stationService->loadMoreStationSession(m_queueTokens);
+}
+
+bool StationsController::loading() const {
+  return m_loading;
+}
+
+QVariantList StationsController::groups() const {
+  return m_groups;
+}
+
+bool StationsController::stationLoading() const {
+  return m_stationLoading;
+}
+
+bool StationsController::isStationActive() const {
+  return m_stationActive;
+}
+
+void StationsController::reportStationSkip() {
+  if (!m_stationActive || !isStationSource() || !m_stationTrackStarted) return;
+  const QString id = m_currentStationTrackId;
+  if (id.isEmpty()) return;
+  const qint64 playedSeconds = m_playerService ? m_playerService->listenedMs() / 1000 : 0;
+  m_stationService->sendStationFeedback("skip", id, playedSeconds);
+  m_stationTrackStarted = false;
+}
+
+void StationsController::reportStationLikeChanged(const QString &trackId, bool liked) {
+  if (!m_stationActive) return;
+  const QString id = trackId.trimmed();
+  if (id.isEmpty()) return;
+  m_stationService->sendStationFeedback(liked ? "like" : "unlike", id, 0);
+}
+
+void StationsController::reportStationDislike(const QString &trackId, bool disliked) {
+  if (!m_stationActive) return;
+  const QString id = trackId.trimmed();
+  if (id.isEmpty()) return;
+  m_stationService->sendStationFeedback(disliked ? "dislike" : "undislike", id, 0);
+}
+
+GenreStationModel *StationsController::tracksModel() const {
+  return m_tracksModel;
+}
+
+void StationsController::selectStationTrack(int index) {
+  if (!m_stationActive) {
+    return;
+  }
+
+  QueueService *queue = m_playbackController->queueService();
+
+  if (!isStationSource()) {
+    return;
+  }
+
+  const QList<Track> tracks = m_tracksModel->tracks();
+
+  if (index < 0 || index >= tracks.size()) {
+    emit statusChanged("Некорректный индекс трека станции");
+    return;
+  }
+
+  const Track track = tracks.at(index);
+  if (track.id.isEmpty()) {
+    return;
+  }
+
+  // Индексы модели и очереди совпадают: appendTrackBatch добавляет
+  // треки в queue и модель в одном порядке. Переходим на выбранный
+  // трек в существующей очереди станции, не сбрасывая её —
+  // тогда «далее» идёт по трекам станции, а не мимо.
+  if (!queue->setCurrentIndex(index)) {
+    emit statusChanged("Не удалось выбрать трек станции");
+    return;
+  }
+
+  m_stationPlaying = true;
+  m_currentStationTrackId = track.id;
+  m_stationTrackStarted = false;
+  m_stationNeedsResume = false;
+
+  emit statusChanged(m_trackWave ? QStringLiteral("Выбран трек волны: %1").arg(track.title)
+                                 : QStringLiteral("Выбран трек станции: %1").arg(track.title));
+  m_playbackController->playTrack(track);
+}

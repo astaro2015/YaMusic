@@ -1,0 +1,247 @@
+#ifndef YAMUSIC_TEST_TOKEN_STORAGE
+#error These tests require isolated token storage; never build against production credentials.
+#endif
+// Exercise production services without a real account or external network.
+#include "../src/Yandex/Auth/YandexAuth.h"
+#include "../src/Yandex/YandexClient.h"
+#include "../src/Yandex/Catalog/ArtistService.h"
+#include "../src/Yandex/Catalog/TrackService.h"
+#include "../src/Yandex/Catalog/StationService.h"
+#include "../src/Yandex/Personal/PlaylistService.h"
+#include "../src/Yandex/Personal/MyWaveModel.h"
+#include "../src/Yandex/Parsers.h"
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QSettings>
+#include <QDir>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
+#include <cstring>
+#include <functional>
+
+namespace {
+struct Response { QByteArray bytes; int delay = 0; };
+class FakeReply final : public QNetworkReply {
+public:
+  FakeReply(const QString &path, Response response, QObject *parent)
+      : QNetworkReply(parent), payload(std::move(response.bytes)) {
+    const QUrl url(QStringLiteral("https://example.invalid") + path);
+    setUrl(url);
+    setRequest(QNetworkRequest(url));
+    setOperation(QNetworkAccessManager::GetOperation);
+    setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 200);
+    open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+    QTimer::singleShot(response.delay, this, [this]() {
+      if (isFinished()) return;
+      setFinished(true);
+      emit readyRead();
+      emit finished();
+    });
+  }
+  void abort() override {
+    if (isFinished()) return;
+    setError(QNetworkReply::OperationCanceledError, QStringLiteral("test cancellation"));
+    setFinished(true);
+    emit errorOccurred(error());
+    emit finished();
+  }
+  qint64 bytesAvailable() const override {
+    return (isFinished() ? payload.size() - offset : 0) + QNetworkReply::bytesAvailable();
+  }
+protected:
+  qint64 readData(char *data, qint64 maxSize) override {
+    if (!isFinished()) return 0;
+    const qint64 n = qMin(maxSize, qint64(payload.size()) - offset);
+    if (n <= 0) return -1;
+    std::memcpy(data, payload.constData() + offset, size_t(n));
+    offset += n;
+    return n;
+  }
+private:
+  QByteArray payload;
+  qint64 offset = 0;
+};
+class FakeClient final : public YandexClient {
+public:
+  explicit FakeClient(QObject *parent) : YandexClient(parent) {}
+  std::function<Response(const QString &)> response;
+  std::function<Response(const QString &, const QJsonObject &)> postResponse;
+  QNetworkReply *post(const QString &path, const QJsonObject &body) override {
+    return new FakeReply(path, postResponse(path, body), this);
+  }
+  QNetworkReply *get(const QString &path) override {
+    return new FakeReply(path, response(path), this);
+  }
+};
+class TestPlaylistService : public PlaylistService {
+public:
+  explicit TestPlaylistService(YandexAuth *auth) : PlaylistService(auth) {
+    delete m_yandexClient;
+    client = new FakeClient(this);
+    m_yandexClient = client;
+  }
+  FakeClient *client;
+};
+class TestArtistService : public ArtistService {
+public:
+  explicit TestArtistService(YandexAuth *auth) : ArtistService(auth) {
+    delete m_yandexClient;
+    client = new FakeClient(this);
+    m_yandexClient = client;
+  }
+  FakeClient *client;
+};
+class TestStationService : public StationService {
+public:
+  explicit TestStationService(YandexAuth *auth) : StationService(auth) {
+    delete m_yandexClient;
+    client = new FakeClient(this);
+    m_yandexClient = client;
+  }
+  FakeClient *client;
+};
+class TestTrackService : public TrackService {
+public:
+  explicit TestTrackService(YandexAuth *auth) : TrackService(auth) {
+    delete m_yandexClient;
+    client = new FakeClient(this);
+    m_yandexClient = client;
+  }
+  FakeClient *client;
+};
+Response playlistResponse(const QString &path) {
+  if (path.contains("similar-entities")) return {R"({"result":{"items":[]}})", 0};
+  if (path.endsWith("/list")) return {R"({"result":[]})", 0};
+  const int kind = path.section('/', -1).toInt();
+  const QByteArray id = QByteArray::number(kind);
+  return {"{\"result\":{\"uid\":\"9007199254740991\",\"kind\":" + id +
+          ",\"playlistUuid\":\"u" + id + "\",\"title\":\"test\"}}", kind == 1 ? 120 : 0};
+}
+}
+class LifecycleTest : public QObject {
+  Q_OBJECT
+private:
+  QTemporaryDir settings;
+  static constexpr auto uid = "9007199254740991";
+private slots:
+  void initTestCase() {
+    QVERIFY(settings.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settings.path());
+    QSettings isolated(QSettings::IniFormat, QSettings::UserScope, "my.appyamusic", "appYaMusic");
+    QVERIFY(QDir::fromNativeSeparators(isolated.fileName()).startsWith(QDir::fromNativeSeparators(settings.path()) + '/'));
+    qunsetenv("YANDEX_MUSIC_TOKEN");
+  }
+  void latestPlaylistAndCachedRecommendations() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestPlaylistService service(&auth); service.client->response = playlistResponse;
+    QList<int> received; int similar = 0; int errors = 0;
+    connect(&service, &PlaylistService::playlistReceived, this, [&](const Playlist &p) { received.append(p.kind); });
+    connect(&service, &PlaylistService::similarPlaylistsReceived, this, [&](const QList<Playlist> &) { ++similar; });
+    connect(&service, &PlaylistService::errorOccurred, this, [&](const QString &) { ++errors; });
+    service.loadPlaylist(uid, 1); service.loadPlaylist(uid, 2);
+    QTRY_COMPARE(received.size(), 1); QCOMPARE(received.first(), 2);
+    QTRY_COMPARE(similar, 1); QTest::qWait(150); QCOMPARE(received.size(), 1); QCOMPARE(errors, 0);
+    service.loadPlaylist(uid, 2); QCOMPARE(received.size(), 2); QTRY_COMPARE(similar, 2);
+  }
+  void supersededBatchCompletesOnce() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestPlaylistService service(&auth); service.client->response = playlistResponse;
+    QList<QList<Playlist>> batches;
+    connect(&service, &PlaylistService::playlistsReceived, this, [&](const QList<Playlist> &p) { batches.append(p); });
+    service.loadPlaylists({{uid, 1}}); service.loadPlaylists({{uid, 2}, {uid, 3}});
+    QTRY_COMPARE(batches.size(), 1); QCOMPARE(batches.first().size(), 2);
+    for (const auto &playlist : batches.first()) QVERIFY(playlist.kind == 2 || playlist.kind == 3);
+    QTest::qWait(150); QCOMPARE(batches.size(), 1);
+  }
+  void emptyUserLibraryIsValid() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestPlaylistService service(&auth); service.client->response = playlistResponse;
+    int empty = 0; int errors = 0;
+    connect(&service, &PlaylistService::userPlaylistsReceived, this, [&](const QList<PersonalPlaylist> &p) { if (p.isEmpty()) ++empty; });
+    connect(&service, &PlaylistService::errorOccurred, this, [&](const QString &) { ++errors; });
+    service.loadUserPlaylists(uid); QTRY_COMPARE(empty, 1); QCOMPARE(errors, 0);
+  }
+  void radioIgnoresInvalidatedCatalogReply() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestArtistService service(&auth);
+    service.client->response = [](const QString &path) -> Response {
+      return {R"({"result":{"albums":[{"id":"7","title":"album"}]}})", path.contains("/1/") ? 120 : 0};
+    };
+    QStringList received;
+    connect(&service, &ArtistService::artistAlbumsReceived, this, [&](const QString &id, const QList<Album> &) { received.append(id); });
+    service.loadArtistAlbums("1"); service.invalidateListRequests(); service.loadArtistAlbums("2");
+    QTRY_COMPARE(received.size(), 1); QCOMPARE(received.first(), QString("2")); QTest::qWait(150); QCOMPARE(received.size(), 1);
+  }
+  void stationSessionCancellationAndBatchAttribution() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestStationService service(&auth);
+    QStringList sessions, batches, feedbackBatches; int errors=0, moreRequests=0;
+    service.client->postResponse = [&](const QString &path, const QJsonObject &body) -> Response {
+      if (path.endsWith("/new")) {
+        const bool old=body.value("seeds").toArray().first().toString().contains("old");
+        if (old) return {R"({"result":{"radioSessionId":"old","batchId":"old-batch","sequence":[{"track":{"id":"1"}}]}})",120};
+        return {R"({"result":{"radioSessionId":"new","batchId":"first","sequence":[{"track":{"id":"2"}}]}})",0};
+      }
+      if (path.endsWith("/tracks")) { ++moreRequests; return {R"({"result":{"batchId":"second","sequence":[{"track":{"id":"3"}}]}})",20}; }
+      feedbackBatches.append(body.value("batchId").toString());
+      return {R"({"result":"ok"})",0};
+    };
+    connect(&service,&StationService::sessionStarted,this,[&](const QString &id,const QString &,const QList<Track>&){sessions.append(id);});
+    connect(&service,&StationService::moreSessionTracksReceived,this,[&](const QString &id,const QList<Track>&){batches.append(id);});
+    connect(&service,&StationService::errorOccurred,this,[&](const QString&){++errors;});
+    service.startStationSession("genre","old"); service.startStationSession("genre","new");
+    QTRY_COMPARE(sessions.size(),1); QCOMPARE(sessions.first(),QString("new"));
+    service.loadMoreStationSession({"2"}); service.loadMoreStationSession({"2"});
+    QTRY_COMPARE(batches.size(),1); QCOMPARE(moreRequests,1);
+    service.sendStationFeedback("trackFinished","2",15); service.sendStationFeedback("trackStarted","3",0);
+    QCOMPARE(feedbackBatches,QStringList({"first","second"}));
+    service.loadMoreStationSession({"3"}); service.cancelContinuation(); QTest::qWait(150);
+    QCOMPARE(batches.size(),1); QCOMPARE(sessions.size(),1); QCOMPARE(errors,0);
+    service.cancelSession(); service.sendStationFeedback("skip","2",1); QCOMPARE(feedbackBatches.size(),2);
+  }
+  void localSwitchCancelsSimilarAndRejectsLocalRequests() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestTrackService service(&auth);
+    QStringList requests, received; int errors=0, metadata=0;
+    service.client->response = [&](const QString &path) -> Response {
+      requests.append(path);
+      return {R"({"result":{"tracks":[{"id":"7","title":"related"}]}})", path.contains("/1/") ? 120 : 0};
+    };
+    connect(&service, &TrackService::similarTracksReceived, this,
+        [&](const QString &id, const QList<Track> &) { received.append(id); });
+    connect(&service, &TrackService::errorOccurred, this, [&](const QString &) { ++errors; });
+    connect(&service, &TrackService::downloadMetadataReceived, this,
+        [&](const QString &, const Track &track) { if (track.id.isEmpty()) ++metadata; });
+    service.loadSimilarTracks("1");
+    service.cancelSimilarTracks(); // transition to a local queue
+    service.loadSimilarTracks(" local:opaque ");
+    service.loadDownloadMetadata("LOCAL:opaque", "local");
+    QCOMPARE(metadata, 1);
+    QCOMPARE(requests, QStringList({"/tracks/1/similar"}));
+    service.loadSimilarTracks("2");
+    QTRY_COMPARE(received, QStringList({"2"}));
+    QTest::qWait(150);
+    QCOMPARE(received, QStringList({"2"})); QCOMPARE(errors, 0);
+    QCOMPARE(requests, QStringList({"/tracks/1/similar", "/tracks/2/similar"}));
+  }
+  void waveHistoryAndDuplicates() {
+    MyWaveModel model;
+    QList<Track> tracks;
+    for (int i = 0; i < 250; ++i) { Track t; t.id = QString::number(i + 1); tracks.append(t); }
+    model.setTracks(tracks); QCOMPARE(model.sourceTracks().size(), MyWaveModel::MaxHistoryTracks);
+    QCOMPARE(model.sourceTracks().first().id, QString("51"));
+    Track extra; extra.id = "251";
+    model.appendTracks({tracks.last(), extra, extra});
+    QCOMPARE(model.sourceTracks().size(), MyWaveModel::MaxHistoryTracks);
+    QCOMPARE(model.lastTrack().id, QString("251")); QCOMPARE(model.sourceTracks().first().id, QString("52"));
+  }
+  void idOnlyArtistIsNotLost() {
+    const QJsonObject obj{{"id", "track"}, {"artists", QJsonArray{QJsonObject{{"id", "123"}}}}};
+    const auto track = parseTrack(obj); QCOMPARE(track.artists.size(), 1); QCOMPARE(track.artists.first().id, QString("123"));
+  }
+};
+QTEST_GUILESS_MAIN(LifecycleTest)
+#include "tst_service_lifecycle.moc"

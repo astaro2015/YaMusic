@@ -1,0 +1,98 @@
+Удалены из текущего рабочего архива (история остаётся в предыдущих версиях):
+project/AI_FILTER_FIX.md | 4048 bytes
+project/FIX10_MP3_RETRY.md | 677 bytes
+project/FIX11_NORMALIZATION_DISPLAY.md | 305 bytes
+project/FIX12_STABILIZATION.md | 2197 bytes
+project/FIX12_TEST_RESULTS.txt | 470 bytes
+project/FIX13_STABILIZATION.md | 1610 bytes
+project/FIX13_TEST_RESULTS.txt | 812 bytes
+project/FIX14_STABILIZATION.md | 1419 bytes
+project/FIX14_TEST_RESULTS.txt | 661 bytes
+project/FIX15_STABILIZATION.md | 5473 bytes
+project/FIX15_TEST_RESULTS.txt | 3136 bytes
+project/FIX16_CONCEPT_A.md | 2542 bytes
+project/FIX17_STABILIZATION.md | 4038 bytes
+project/FIX17_TEST_RESULTS.txt | 2681 bytes
+project/FIX18_STABILIZATION.md | 3487 bytes
+project/FIX18_TEST_RESULTS.txt | 3574 bytes
+project/FIX19_AUDIO_DETAILS.md | 1583 bytes
+project/FIX19_TEST_RESULTS.txt | 1365 bytes
+project/FIX5_RELEASES_NORMALIZATION.md | 1157 bytes
+project/FIX6_NORMALIZATION_CHECK.md | 1180 bytes
+project/FIX7_DOWNLOADS.md | 3943 bytes
+project/FIX8_MP3_FALLBACK.md | 2635 bytes
+project/FIX9_AI_CONTROL.md | 4239 bytes
+project/FIX9_TEST_RESULTS.txt | 571 bytes
+project/LOSSLESS_FIX.md | 1680 bytes
+project/LOSSLESS_FIX3.md | 2651 bytes
+project/LOSSLESS_FIX4.md | 1273 bytes
+project/RELEASE_0.17.1.md | 1463 bytes
+project/RELEASE_0.17.2.md | 3882 bytes
+project/RELEASE_0.17.3.md | 6323 bytes
+project/RELEASE_0.17.4.md | 2927 bytes
+project/RELEASE_0.18.0.md | 6194 bytes
+project/RELEASE_0.18.1.md | 4325 bytes
+project/RELEASE_0.18.10.md | 6378 bytes
+project/RELEASE_0.18.11.md | 2396 bytes
+project/RELEASE_0.18.2.md | 7837 bytes
+project/RELEASE_0.18.3.md | 3113 bytes
+project/RELEASE_0.18.4.md | 4022 bytes
+project/RELEASE_0.18.5.md | 1753 bytes
+project/RELEASE_0.18.6.md | 5187 bytes
+project/RELEASE_0.18.7.md | 8096 bytes
+project/RELEASE_0.18.8.md | 5628 bytes
+project/RELEASE_0.18.9.md | 2185 bytes
+project/TEST_0.17.1.txt | 2565 bytes
+project/TEST_0.17.2.txt | 4311 bytes
+project/TEST_0.17.3.txt | 4393 bytes
+project/TEST_0.17.4.txt | 4368 bytes
+project/TEST_0.18.0.txt | 5342 bytes
+project/TEST_0.18.1.txt | 881 bytes
+project/TEST_0.18.10.txt | 4443 bytes
+project/TEST_0.18.11.txt | 1295 bytes
+project/TEST_0.18.2.txt | 5790 bytes
+project/TEST_0.18.3.txt | 5737 bytes
+project/TEST_0.18.4.txt | 5967 bytes
+project/TEST_0.18.5.txt | 5783 bytes
+project/TEST_0.18.6.txt | 8345 bytes
+project/TEST_0.18.7.txt | 9618 bytes
+project/TEST_0.18.8.txt | 8247 bytes
+project/TEST_0.18.9.txt | 2244 bytes
+project/screenshots/fix16_icon_concept_a.png | 115319 bytes
+project/screenshots/player.png | 1661082 bytes
+references/normalization-icon-reference.png | 6676 bytes
+
+Итого: 62 файлов, 1993522 байт до сжатия.
+Обновлены HANDOFF, START_NEW_CHAT, ROADMAP; README больше не ссылается на старый скриншот. Сохранён CHANGELOG, LICENSE, AUTHORS, весь production/test код и оригинальный MP3 предупреждения.
+
+0.18.13: старые RELEASE_0.18.12.md и TEST_0.18.12.txt заменены актуальными документами. CHANGELOG и открытые задачи сохранены.
+
+0.18.14: заменены RELEASE/TEST 0.18.13, обновлены HANDOFF, START_NEW_CHAT, ROADMAP. Не добавлены временные файлы или сборки.
+
+0.18.15: заменены RELEASE/TEST 0.18.14; обновлены актуальные документы.
+
+0.18.17: удалены RELEASE/TEST 0.18.16, временные __pycache__ и байткод; CHANGELOG, лицензии, исходники, ресурсы, тесты, сборщики и текущая документация сохранены.
+
+0.18.19: удалены RELEASE_0.18.18.md, TEST_0.18.18.txt и временные Python __pycache__; CHANGELOG и лицензии сохранены.
+
+0.18.20: удалены RELEASE/TEST 0.18.19, прежняя дублирующая AiControlPage заменена локальной страницей, временный байткод не включён. Сохранены CHANGELOG, LICENSE, AUTHORS и сборочные ресурсы.
+
+0.18.21: удалены RELEASE/TEST 0.18.20; сохранены история изменений, лицензия, исходники, ресурсы и тесты. Временный Python-байткод и каталоги сборки не включены.
+
+0.18.22: заменены RELEASE/TEST 0.18.21 актуальными, удалён временный Python-байткод.
+
+0.18.24: заменены RELEASE/TEST 0.18.23, сохранён исходный аудит B01–B15 и воспроизводитель. Временный Python-байткод и каталоги сборки не включены.
+
+0.18.26: удалены RELEASE/TEST 0.18.24 и 0.18.25, __pycache__, .pytest_cache. Исправлена перепутанная запись 0.18.24 в CHANGELOG; HANDOFF/START актуализированы. Сохранены аудит 0.18.23, воспроизводитель, исходники, ресурсы, тесты, лицензии и предупреждение MP3.
+
+0.18.27: заменены RELEASE/TEST 0.18.26, сохранены CHANGELOG и AUDIT_0.18.23, исходные ресурсы, лицензия, сборщики и тесты. Удалён временный Python-байткод.
+
+0.18.28: предыдущие RELEASE/TEST заменены актуальными; аудит, CHANGELOG, исходники, ресурсы и тесты сохранены.
+
+0.18.29: заменены RELEASE/TEST 0.18.28; сохранены архитектурный аудит, новый UI-аудит, CHANGELOG, исходники, ресурсы, тесты. Удалён Python-байткод.
+
+0.18.30: заменены RELEASE/TEST 0.18.29, сохранены оба аудита и история. Добавлен чек-лист приёмки. Исключены временные файлы и Python-байткод.
+
+1.0.0: заменены RELEASE/TEST и ACCEPTANCE, сохранены исторические аудиты и CHANGELOG. Временные файлы и каталоги сборки не включены.
+
+1.0.1: заменены RELEASE/TEST/ACCEPTANCE 1.0.0, сохранены оба аудита и история. Исключены временные файлы и Python-байткод.

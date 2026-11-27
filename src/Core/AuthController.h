@@ -1,0 +1,61 @@
+#pragma once
+
+#include "../Models/Account.h"
+#include <QObject>
+#include <QString>
+#include <QTimer>
+
+class AccountService;
+class YandexAuth;
+
+class AuthController : public QObject {
+  Q_OBJECT
+
+  Q_PROPERTY(bool authenticated READ authenticated NOTIFY authenticatedChanged)
+  Q_PROPERTY(bool restoring READ restoring NOTIFY stateChanged)
+  Q_PROPERTY(bool checking READ checking NOTIFY stateChanged)
+  Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY stateChanged)
+
+  Q_PROPERTY(QString displayName READ displayName NOTIFY accountChanged)
+
+  Q_PROPERTY(QString login READ login NOTIFY accountChanged)
+
+public:
+  explicit AuthController(YandexAuth *auth, AccountService *accountService,
+                          QObject *parent = nullptr);
+
+  bool authenticated() const;
+  bool restoring() const;
+  bool checking() const;
+  QString statusMessage() const;
+  Q_INVOKABLE void retryAccount();
+
+  QString displayName() const;
+  QString login() const;
+
+  Q_INVOKABLE void loginWithToken(const QString &token);
+  Q_INVOKABLE void logout();
+
+signals:
+  void authenticatedChanged();
+  void accountChanged();
+  void stateChanged();
+
+  void errorOccurred(const QString &message);
+
+private:
+  enum class State { SignedOut, Checking, Waiting, Authenticated };
+  void setState(State state, const QString &message = {});
+  void loadAccount();
+
+  QString extractToken(const QString &input) const;
+
+  YandexAuth *m_auth = nullptr;
+  AccountService *m_accountService = nullptr;
+
+  Account m_account;
+  State m_state = State::SignedOut;
+  QString m_statusMessage;
+  QTimer m_retry;
+  int m_retrySeconds = 5;
+};

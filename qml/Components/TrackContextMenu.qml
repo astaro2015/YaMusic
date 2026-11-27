@@ -1,0 +1,150 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import YaMusic 1.0
+
+// Контекстное меню трека: те же действия, что доступны в списках и плеере,
+// плюс запуск «Моей волны» по этому треку.
+ModernMenu {
+    id: root
+
+    property var controller
+    property string trackId: ""
+    // Не title: у Menu это FINAL-свойство заголовка меню.
+    property string trackTitle: ""
+    property string artist: ""
+    property string artistId: ""
+    property string album: ""
+    property string albumId: ""
+    property string coverUri: ""
+    property int durationMs: 0
+    property bool liked: false
+    property bool disliked: false
+    property bool showAdd: false
+
+    signal addToPlaylistRequested()
+
+    readonly property bool hasController:
+        root.controller !== null && root.controller !== undefined
+
+    readonly property bool hasTrack: root.trackId.length > 0
+
+    readonly property bool onlineTrack: root.hasTrack && !root.trackId.trim().toLowerCase().startsWith("local:")
+
+    component TrackMenuSeparator: MenuSeparator {
+        contentItem: Rectangle {
+            implicitHeight: 1
+            color: AppTheme.borderSubtle
+        }
+    }
+
+    ModernMenuItem {
+        text: qsTr("Моя волна по треку")
+
+        enabled: root.onlineTrack && root.hasController &&
+            root.controller.stationsController !== undefined
+
+        onTriggered: {
+            if (root.hasController && root.controller.stationsController) {
+                root.controller.stationsController.startTrackWave(root.trackId, root.trackTitle)
+            }
+        }
+    }
+
+    ModernMenuItem {
+        text: root.liked
+            ? qsTr("Убрать из «Мне нравится»")
+            : qsTr("Нравится")
+
+        enabled: root.onlineTrack && root.hasController
+
+        onTriggered: {
+            if (root.hasController) {
+                root.controller.toggleLike(root.trackId, root.liked)
+            }
+        }
+    }
+
+    ModernMenuItem {
+        text: root.disliked
+            ? qsTr("Убрать дизлайк")
+            : qsTr("Не нравится")
+
+        enabled: root.onlineTrack && root.hasController
+
+        onTriggered: {
+            if (root.hasController) {
+                root.controller.toggleDislike(root.trackId, root.disliked)
+            }
+        }
+    }
+
+    TrackMenuSeparator {}
+
+    ModernMenuItem {
+        text: qsTr("Добавить в плейлист")
+
+        visible: root.showAdd
+        enabled: root.onlineTrack && root.hasController
+
+        onTriggered: root.addToPlaylistRequested()
+    }
+
+    ModernMenuItem {
+        text: qsTr("Скачать")
+
+        enabled: root.onlineTrack && root.hasController
+
+        onTriggered: {
+            if (!root.hasController) {
+                return
+            }
+
+            root.controller.downloadTrack(
+                root.trackId,
+                root.trackTitle,
+                root.artist,
+                root.album,
+                root.coverUri,
+                root.durationMs
+            )
+        }
+    }
+
+    TrackMenuSeparator {}
+
+    ModernMenuItem {
+        text: qsTr("Перейти к исполнителю")
+
+        enabled: root.onlineTrack && root.artistId.length > 0 && root.hasController
+
+        onTriggered: {
+            if (root.hasController) {
+                root.controller.loadArtist(root.artistId)
+            }
+        }
+    }
+
+    ModernMenuItem {
+        text: qsTr("Перейти к альбому")
+
+        enabled: root.onlineTrack && root.albumId.length > 0 && root.hasController
+
+        onTriggered: {
+            if (root.hasController) {
+                root.controller.loadAlbum(root.albumId)
+            }
+        }
+    }
+
+    ModernMenuItem {
+        text: qsTr("Скопировать «Исполнитель — Название»")
+
+        enabled: root.hasController
+
+        onTriggered: {
+            if (root.hasController) {
+                root.controller.copyTrack(root.trackTitle, root.artist)
+            }
+        }
+    }
+}
