@@ -45,6 +45,9 @@ public:
 
   void loadSimilarTracks(const QString &trackId);
   void cancelSimilarTracks();
+  // Diagnostic metadata only; independent from playback and download requests.
+  void loadAiLabelProbe(const QString &trackId);
+  void cancelAiLabelProbe();
 
   // Отправляет факт прослушивания трека на сервер
   // (POST /play-audio), чтобы трек попал в «Недавно
@@ -63,6 +66,7 @@ signals:
   void supplementReceived(const TrackSupplementary &supplement);
 
   void similarTracksReceived(const QString &trackId, const QList<Track> &tracks);
+  void aiLabelProbeFinished(const QString &trackId, bool valid, const QString &summary);
 
   void errorOccurred(const QString &message);
 
@@ -129,4 +133,5 @@ private:
   // Для публичных запросов (LRCLIB) — отдельный HTTP-клиент без авторизации.
   QNetworkAccessManager *m_publicNetwork = nullptr;
   QPointer<QNetworkReply> m_similarReply;
+  QPointer<QNetworkReply> m_aiLabelReply;
 };

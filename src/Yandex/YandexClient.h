@@ -24,6 +24,8 @@ public:
   bool hasToken() const;
 
   virtual QNetworkReply *get(const QString &path);
+  // Read-only metadata request. No redirect or arbitrary destination.
+  virtual QNetworkReply *getAiLabelProbe(const QString &trackId);
   virtual QNetworkReply *post(const QString &path, const QJsonObject &body);
   QNetworkReply *postForm(const QString &path, const QUrlQuery &body);
   QNetworkReply *rawPost(const QNetworkRequest &request,

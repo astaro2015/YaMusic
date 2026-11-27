@@ -1,4 +1,5 @@
 #include "TrackService.h"
+#include "AiLabelProbe.h"
 #include "../BoundedReply.h"
 #include "../ReplySlot.h"
 #include "StreamQuality.h"
@@ -568,6 +569,37 @@ void TrackService::reportPlayback(
 }
 
 void TrackService::cancelSimilarTracks() { ReplySlot::cancel(m_similarReply); }
+
+void TrackService::cancelAiLabelProbe() { ReplySlot::cancel(m_aiLabelReply); }
+
+void TrackService::loadAiLabelProbe(const QString &trackId) {
+  cancelAiLabelProbe();
+  if (!AiLabelProbe::validId(trackId) || !ensureAuthenticated()) {
+    emit aiLabelProbeFinished(trackId, false, QStringLiteral("no-online-track-or-auth"));
+    return;
+  }
+  auto *reply = m_yandexClient->getAiLabelProbe(trackId);
+  if (!reply) {
+    emit aiLabelProbeFinished(trackId, false, QStringLiteral("no-request"));
+    return;
+  }
+  m_aiLabelReply = reply;
+  const auto finish = [this, reply, trackId]() {
+    if (m_aiLabelReply != reply) { reply->deleteLater(); return; }
+    m_aiLabelReply.clear();
+    const auto data = boundedSuccessfulBody(reply);
+    const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const int net = int(boundedReplyError(reply));
+    const auto result = data ? AiLabelProbe::summarize(*data, trackId) : AiLabelProbe::Summary{};
+    const auto status = QStringLiteral("HTTP=%1 net=%2; ").arg(http).arg(net) +
+        (data ? result.text : QStringLiteral("no-valid-body"));
+    reply->deleteLater();
+    emit aiLabelProbeFinished(trackId, result.valid, status);
+  };
+  connect(reply, &QNetworkReply::finished, this, finish);
+  if (reply->isFinished()) finish();
+}
+
 
 void TrackService::loadSimilarTracks(
     const QString &trackId) {

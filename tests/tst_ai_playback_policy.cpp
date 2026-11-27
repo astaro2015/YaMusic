@@ -26,5 +26,25 @@ int main() {
   check(scan({true},1,1,false) == -1 && rejected.empty(), "normal end");
   check(scan({true},0,0,false) == -1 && rejected.empty(), "invalid direction");
   check(scan({false,true,false},1,1,true) == 1 && rejected.empty(), "repeat allowed single");
+  for (int n=1; n<=9; ++n) {
+    for (unsigned mask=0; mask<(1u<<n); ++mask) {
+      std::vector<bool> flags(n);
+      for (int j=0; j<n; ++j) flags[j]=(mask>>j)&1u;
+      for (int start=-1; start<=n; ++start) for (int dir : {-1,1}) for (bool wrap : {false,true}) {
+        std::vector<int> expectedRejects;
+        int expected=-1;
+        int j=start;
+        if (wrap && j<0) j=n-1;
+        if (wrap && j>=n) j=0;
+        for (int visited=0; visited<n && j>=0 && j<n; ++visited) {
+          if (flags[j]) { expected=j; break; }
+          expectedRejects.push_back(j);
+          j+=dir;
+          if (wrap) j=(j+n)%n;
+        }
+        check(scan(flags,start,dir,wrap)==expected && rejected==expectedRejects, "exhaustive queue mask");
+      }
+    }
+  }
   std::cout << checks << " AI queue policy scenarios PASS\n";
 }

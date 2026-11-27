@@ -1,6 +1,7 @@
 #include "YandexClient.h"
 #include "ReplySlot.h"
 #include "BoundedReply.h"
+#include "Catalog/AiLabelProbe.h"
 
 #include "AccountParser.h"
 #include "Catalog/SearchParser.h"
@@ -70,6 +71,14 @@ QNetworkRequest YandexClient::createRequest(
 QNetworkReply *YandexClient::get(
     const QString &path) {
   return boundedReply(m_networkManager.get(createRequest(path)));
+}
+
+QNetworkReply *YandexClient::getAiLabelProbe(const QString &trackId) {
+  if (!hasToken() || !AiLabelProbe::validId(trackId)) return nullptr;
+  auto request = createRequest(QStringLiteral("/tracks/") + trackId + QStringLiteral("/full-info"));
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+  request.setTransferTimeout(8000);
+  return boundedReply(m_networkManager.get(request), AiLabelProbe::maxBytes, 10000);
 }
 
 QNetworkReply *YandexClient::post(

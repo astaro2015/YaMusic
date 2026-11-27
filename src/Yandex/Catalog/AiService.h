@@ -32,6 +32,10 @@ public:
   QString selfTest() const;
   QString manualArtists() const;
   void setManualArtists(const QString &ids);
+  QString manualTracks() const;
+  void setManualTracks(const QString &ids);
+  int trackMatch(const QString &id) const;
+  bool setManualEntry(const QString &id, bool artist, bool blocked);
   Q_SIGNAL void statusChanged();
 
   // Список изменился (загрузился или обновился).
@@ -39,9 +43,10 @@ public:
 
 private:
   void fetchFromNetwork();
+  bool saveManualList(QSet<QString> parsed, bool artist);
 
   // Разбор списка id из JSON. true, если список непустой и применился.
-  bool applyJson(const QByteArray &data);
+  bool applyJson(const QByteArray &data, bool *changed = nullptr);
   // Дисковый кэш переживает перезапуск; TTL тот же, что у сетевого.
   bool loadFromDisk(bool allowStale);
   bool saveToDisk(const QByteArray &data) const;
@@ -50,9 +55,13 @@ private:
   QNetworkAccessManager *m_network = nullptr;
   QSet<QString> m_aiArtists;
   QSet<QString> m_manualArtists;
+  QSet<QString> m_aiTracks;
+  QSet<QString> m_manualTracks;
   QTimer m_refreshTimer;
   QString m_error;
+  QString m_manualError;
   QString m_fingerprint;
+  bool m_hasTrackList = false;
   bool m_loaded = false;
   bool m_loading = false;
   qint64 m_loadedAt = 0;

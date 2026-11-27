@@ -31,7 +31,12 @@ constexpr qint64 kCacheTtlMs = 24 * 60 * 60 * 1000;  // сутки
 
 AiService::AiService(QObject *parent)
     : QObject(parent), m_network(new QNetworkAccessManager(this)) {
-  setManualArtists(QSettings().value(QStringLiteral("content/manualAiArtists")).toString());
+  // Loading preferences must not rewrite them, especially on malformed input.
+  const QSettings settings;
+  const bool artistsOk = AiArtistList::parseManual(settings.value(QStringLiteral("content/manualAiArtists")).toString(), m_manualArtists);
+  const bool tracksOk = AiArtistList::parseManual(settings.value(QStringLiteral("content/manualAiTracks")).toString(), m_manualTracks);
+  if (!artistsOk || !tracksOk || settings.status() != QSettings::NoError)
+    m_manualError = QStringLiteral("Не удалось прочитать ручной список AI; проверьте настройки");
   m_refreshTimer.setInterval(60 * 60 * 1000);
   connect(&m_refreshTimer, &QTimer::timeout, this, &AiService::refresh);
   m_refreshTimer.start();
@@ -42,9 +47,13 @@ QString AiService::status() const {
       ? QStringLiteral("Slopless: %1 исполнителей; %2").arg(count()).arg(
           QDateTime::fromMSecsSinceEpoch(m_loadedAt).toString(QStringLiteral("dd.MM.yyyy HH:mm")))
       : QStringLiteral("Slopless: базы нет");
+  if (m_loaded) value += m_hasTrackList
+      ? QStringLiteral("; треков в JSON: %1").arg(m_aiTracks.size())
+      : QStringLiteral("; отдельный список треков источником не передан");
   if (m_loaded && QDateTime::currentMSecsSinceEpoch() - m_loadedAt >= kCacheTtlMs) value += QStringLiteral("; база старше суток");
   if (m_loading) value += QStringLiteral("; обновление...");
   if (!m_error.isEmpty()) value += QStringLiteral("; ") + m_error;
+  if (!m_manualError.isEmpty()) value += QStringLiteral("; ") + m_manualError;
   return value;
 }
 
@@ -56,19 +65,68 @@ QString AiService::manualArtists() const {
 
 void AiService::setManualArtists(const QString &ids) {
   QSet<QString> parsed;
-  for (const QString &id : ids.split(QRegularExpression(QStringLiteral("[,;\\s]+")), Qt::SkipEmptyParts)) {
-    if (!QRegularExpression(QStringLiteral("^[1-9][0-9]*$")).match(id).hasMatch()) {
-      m_error = QStringLiteral("Неверный ID исполнителя: ") + id;
-      emit statusChanged();
-      return;
-    }
-    parsed.insert(id);
+  if (!AiArtistList::parseManual(ids, parsed)) {
+    m_manualError = QStringLiteral("Некорректный список исполнителей AI (ID или лимит)");
+    emit statusChanged();
+    return;
   }
-  if (parsed == m_manualArtists) return;
-  m_manualArtists = parsed;
-  m_error.clear();
-  QSettings().setValue(QStringLiteral("content/manualAiArtists"), manualArtists());
-  emit listChanged();
+  saveManualList(std::move(parsed), true);
+}
+
+QString AiService::manualTracks() const {
+  QStringList ids = m_manualTracks.values();
+  ids.sort();
+  return ids.join(QStringLiteral(", "));
+}
+
+void AiService::setManualTracks(const QString &ids) {
+  QSet<QString> parsed;
+  if (!AiArtistList::parseManual(ids, parsed)) {
+    m_manualError = QStringLiteral("Некорректный список треков AI (ID или лимит)");
+    emit statusChanged();
+    return;
+  }
+  saveManualList(std::move(parsed), false);
+}
+
+bool AiService::saveManualList(QSet<QString> parsed, bool artist) {
+  auto &entries = artist ? m_manualArtists : m_manualTracks;
+  if (parsed.size() > AiArtistList::maxManualIds) {
+    m_manualError = QStringLiteral("Лимит ручного списка AI: 20000 ID");
+    emit statusChanged();
+    return false;
+  }
+  if (parsed == entries && m_manualError.isEmpty()) return false;
+  QStringList ids = parsed.values();
+  ids.sort();
+  QSettings settings;
+  settings.setValue(artist ? QStringLiteral("content/manualAiArtists") : QStringLiteral("content/manualAiTracks"),
+                    ids.join(QStringLiteral(", ")));
+  settings.sync();
+  if (settings.status() != QSettings::NoError) {
+    m_manualError = QStringLiteral("Ошибка сохранения ручного списка AI; изменения не применены");
+    emit statusChanged();
+    return false;
+  }
+  const bool changed = parsed != entries;
+  entries.swap(parsed);
+  m_manualError.clear();
+  if (changed) emit listChanged();
+  emit statusChanged();
+  return changed;
+}
+
+int AiService::trackMatch(const QString &id) const {
+  return (m_aiTracks.contains(id.trimmed()) ? 1 : 0) |
+         (m_manualTracks.contains(id.trimmed()) ? 2 : 0);
+}
+
+bool AiService::setManualEntry(const QString &id, bool artist, bool blocked) {
+  if (!AiArtistList::validId(id)) return false;
+  QSet<QString> entries = artist ? m_manualArtists : m_manualTracks;
+  if (entries.contains(id) == blocked) return false;
+  if (blocked) entries.insert(id); else entries.remove(id);
+  return saveManualList(std::move(entries), artist);
 }
 
 bool AiService::isAiArtist(const QString &artistId) {
@@ -123,24 +181,32 @@ void AiService::fetchFromNetwork() {
     reply->deleteLater();
     m_loading = false;
 
-    if (!data || data->isEmpty() || !applyJson(*data)) {
+    bool changed = false;
+    if (!data || data->isEmpty() || !applyJson(*data, &changed)) {
       m_error = QStringLiteral("ошибка обновления; ") + (m_loaded ? QStringLiteral("используется сохранённая база") : QStringLiteral("фильтр ожидает базу"));
       emit statusChanged();
       return;
     }
 
     if (!saveToDisk(*data)) m_error = QStringLiteral("Новая база в памяти; ошибка записи на диск");
+    const bool wasLoaded = m_loaded;
     m_loaded = true;
     m_loadedAt = QDateTime::currentMSecsSinceEpoch();
-    emit listChanged();
+    if (!wasLoaded || changed) emit listChanged();
     emit statusChanged();
   };
   connect(reply, &QNetworkReply::finished, this, finish);
   if (reply->isFinished()) finish();
 }
 
-bool AiService::applyJson(const QByteArray &data) {
-  if (!AiArtistList::parse(data, m_aiArtists)) return false;
+bool AiService::applyJson(const QByteArray &data, bool *changed) {
+  QSet<QString> artists, tracks;
+  bool hasTracks = false;
+  if (!AiArtistList::parse(data, artists, &tracks, &hasTracks)) return false;
+  if (changed) *changed = artists != m_aiArtists || tracks != m_aiTracks;
+  m_aiArtists.swap(artists);
+  m_aiTracks.swap(tracks);
+  m_hasTrackList = hasTracks;
   m_fingerprint = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
   return true;
 }

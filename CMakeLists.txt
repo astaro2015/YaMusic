@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
         YaMusic
-        VERSION 1.0.1
+        VERSION 1.0.6
         LANGUAGES CXX
 )
 message(STATUS "YaMusic source version: ${PROJECT_VERSION}")
@@ -1009,9 +1009,9 @@ add_test(
 # AI filtering regression tests: standalone queue policy + JSON parsing.
 add_executable(tst_ai_playback_policy tests/tst_ai_playback_policy.cpp)
 add_test(NAME ai_playback_policy COMMAND tst_ai_playback_policy)
-qt_add_executable(tst_ai_artist_list tests/tst_ai_artist_list.cpp)
+qt_add_executable(tst_ai_artist_list tests/tst_ai_artist_list.cpp src/Yandex/Catalog/AiService.cpp src/Yandex/Catalog/AiService.h)
 set_target_properties(tst_ai_artist_list PROPERTIES MACOSX_BUNDLE FALSE WIN32_EXECUTABLE FALSE)
-target_link_libraries(tst_ai_artist_list PRIVATE Qt6::Core Qt6::Test)
+target_link_libraries(tst_ai_artist_list PRIVATE Qt6::Core Qt6::Test Qt6::Network)
 add_test(NAME ai_artist_list COMMAND tst_ai_artist_list)
 
 # Validate FLAC sample entries in ISO BMFF before playback, without Qt dependencies.
@@ -1228,12 +1228,12 @@ set_tests_properties(emergency_write PROPERTIES TIMEOUT 15)
 find_package(Qt6 6.9 REQUIRED COMPONENTS QuickTest)
 set(_qml_test_import "${CMAKE_CURRENT_BINARY_DIR}/qml-test-imports")
 file(MAKE_DIRECTORY "${_qml_test_import}/YaMusic")
-foreach(_file IN ITEMS Components/ModernButton.qml Components/ModernCheckBox.qml Components/ModernComboBox.qml Components/ModernTextField.qml Components/ModernSlider.qml Components/ModernDialog.qml Components/RenamePlaylistDialog.qml Components/ModernMenu.qml Components/ModernMenuItem.qml Components/Icon.qml Theme/AppTheme.qml Pages/HelpContent.qml)
+foreach(_file IN ITEMS Components/ModernButton.qml Components/ModernCheckBox.qml Components/ModernComboBox.qml Components/ModernTextField.qml Components/ModernSlider.qml Components/ModernDialog.qml Components/RenamePlaylistDialog.qml Components/ModernMenu.qml Components/ModernMenuItem.qml Components/TrackContextMenu.qml Components/Icon.qml Theme/AppTheme.qml Pages/HelpContent.qml)
   get_filename_component(_name "${_file}" NAME)
   configure_file("${YAMUSIC_QML_ROOT}/${_file}" "${_qml_test_import}/YaMusic/${_name}" COPYONLY)
 endforeach()
 file(WRITE "${_qml_test_import}/YaMusic/qmldir"
-  "module YaMusic\nsingleton AppTheme 1.0 AppTheme.qml\nIcon 1.0 Icon.qml\nModernButton 1.0 ModernButton.qml\nModernCheckBox 1.0 ModernCheckBox.qml\nModernComboBox 1.0 ModernComboBox.qml\nModernTextField 1.0 ModernTextField.qml\nModernSlider 1.0 ModernSlider.qml\nModernDialog 1.0 ModernDialog.qml\nRenamePlaylistDialog 1.0 RenamePlaylistDialog.qml\nModernMenu 1.0 ModernMenu.qml\nModernMenuItem 1.0 ModernMenuItem.qml\nHelpContent 1.0 HelpContent.qml\n")
+  "module YaMusic\nsingleton AppTheme 1.0 AppTheme.qml\nIcon 1.0 Icon.qml\nModernButton 1.0 ModernButton.qml\nModernCheckBox 1.0 ModernCheckBox.qml\nModernComboBox 1.0 ModernComboBox.qml\nModernTextField 1.0 ModernTextField.qml\nModernSlider 1.0 ModernSlider.qml\nModernDialog 1.0 ModernDialog.qml\nRenamePlaylistDialog 1.0 RenamePlaylistDialog.qml\nModernMenu 1.0 ModernMenu.qml\nModernMenuItem 1.0 ModernMenuItem.qml\nTrackContextMenu 1.0 TrackContextMenu.qml\nHelpContent 1.0 HelpContent.qml\n")
 qt_add_executable(tst_modern_button_runtime tests/qml_runtime/main.cpp)
 set_target_properties(tst_modern_button_runtime PROPERTIES MACOSX_BUNDLE FALSE WIN32_EXECUTABLE FALSE)
 target_link_libraries(tst_modern_button_runtime PRIVATE Qt6::QuickTest Qt6::Quick Qt6::Qml Qt6::Test)

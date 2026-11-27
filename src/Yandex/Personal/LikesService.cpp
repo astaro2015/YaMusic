@@ -1,5 +1,6 @@
 #include "../BoundedReply.h"
 #include "LikesService.h"
+#include "DislikeConfirmation.h"
 #include "../Auth/YandexAuth.h"
 #include "../YandexClient.h"
 #include <QJsonArray>
@@ -529,23 +530,10 @@ void LikesService::changeDislike(const QString &uid, const QString &trackId, boo
   if (reply == nullptr) { fail(); return; }
   QTimer::singleShot(15000, reply, [reply]() { if (reply->isRunning()) reply->abort(); });
 
-  connect(reply, &QNetworkReply::finished, this, [this, reply, id, disliked, userId]() {
-    if (boundedReplyError(reply) != QNetworkReply::NoError) {
-      const QString error = reply->errorString();
-      reply->deleteLater();
-      emit errorOccurred(error);
-      emit dislikeRequestFinished(userId, id, disliked, false);
-      return;
-    }
-
+  const auto finish = [this, reply, id, disliked, userId]() {
     if (userId != m_dislikesUid) { reply->deleteLater(); return; }
-    QJsonParseError parseError;
-    const auto document = QJsonDocument::fromJson(boundedReadAll(reply), &parseError);
-    const auto root = document.object();
-    const auto result = root.value(QStringLiteral("result"));
-    if (parseError.error != QJsonParseError::NoError || !document.isObject() ||
-        root.contains(QStringLiteral("error")) || !((result.isObject() && !result.toObject().isEmpty()) ||
-        (result.isBool() && result.toBool()) || result.toString() == QStringLiteral("ok"))) {
+    const auto body = boundedSuccessfulBody(reply);
+    if (!body || !DislikeConfirmation::accepted(*body)) {
       reply->deleteLater();
       emit errorOccurred(QStringLiteral("Ответ сервера не подтверждает дизлайк"));
       emit dislikeRequestFinished(userId, id, disliked, false);
@@ -563,7 +551,9 @@ void LikesService::changeDislike(const QString &uid, const QString &trackId, boo
     emit dislikeRequestFinished(userId, id, disliked, true);
 
     if (hadLike) emit likeChanged(id, false);
-  });
+  };
+  connect(reply, &QNetworkReply::finished, this, finish);
+  if (reply->isFinished()) finish();
 }
 
 void LikesService::addAlbumLike(const QString &uid, const QString &albumId) {

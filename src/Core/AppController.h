@@ -153,12 +153,16 @@ class AppController : public QObject {
   // Счётчики изменений списков ИИ-артистов и нецензурных треков: состояния
   // не лежат в моделях, поэтому QML пересчитывает привязки бейджей по ним.
   Q_PROPERTY(int aiRevision READ aiRevision NOTIFY aiChanged)
+  Q_PROPERTY(QString aiYandexProbeStatus READ aiYandexProbeStatus NOTIFY aiStatusChanged)
+  Q_PROPERTY(QString aiYandexProbeDetails READ aiYandexProbeDetails NOTIFY aiStatusChanged)
+  Q_PROPERTY(bool aiYandexProbeBusy READ aiYandexProbeBusy NOTIFY aiStatusChanged)
   Q_PROPERTY(QString aiDatabaseStatus READ aiDatabaseStatus NOTIFY aiStatusChanged)
   Q_PROPERTY(QVariantList aiEvents READ aiEvents NOTIFY aiStatusChanged)
   Q_PROPERTY(QString aiFingerprint READ aiFingerprint NOTIFY aiStatusChanged)
   Q_PROPERTY(QString aiLogStatus READ aiLogStatus NOTIFY aiStatusChanged)
   Q_PROPERTY(QString aiFilterStats READ aiFilterStats NOTIFY aiStatusChanged)
   Q_PROPERTY(QString manualAiArtists READ manualAiArtists WRITE setManualAiArtists NOTIFY aiChanged)
+  Q_PROPERTY(QString manualAiTracks READ manualAiTracks WRITE setManualAiTracks NOTIFY aiChanged)
   Q_PROPERTY(int censorRevision READ censorRevision NOTIFY censorChanged)
 
   // Скрывать из списков треки с бейджем AI (исполнитель из базы Slopless).
@@ -352,12 +356,25 @@ public:
   void auditAiTrack(const Track &track);
   void recordAiEvent(const QString &event, const Track &track, const QString &reason);
   QString aiReason(const Track &track) const;
+  QString aiYandexProbeStatus() const { return m_aiYandexProbeStatus; }
+  QString aiYandexProbeDetails() const { return m_aiYandexProbeDetails; }
+  bool aiYandexProbeBusy() const { return m_aiYandexProbeBusy; }
+  Q_INVOKABLE void probeCurrentYandexAiLabel();
+  Q_INVOKABLE void clearAiProbeResult();
+  Q_INVOKABLE void clearAiEvents();
   QString manualAiArtists() const;
   void setManualAiArtists(const QString &ids);
   Q_INVOKABLE void refreshAiDatabase();
   int censorRevision() const;
   Q_INVOKABLE bool isAiArtist(const QString &artistId) const;
   Q_INVOKABLE bool currentTrackIsAi() const;
+  Q_INVOKABLE QString currentAiReason() const;
+  Q_INVOKABLE QString aiContextReason(const QString &trackId, const QString &artistId) const;
+  Q_INVOKABLE bool isAiTrackId(const QString &id) const;
+  Q_INVOKABLE bool isManualAiEntry(const QString &id, bool artist) const;
+  Q_INVOKABLE void setManualAiEntry(const QString &id, bool artist, bool blocked);
+  QString manualAiTracks() const;
+  void setManualAiTracks(const QString &ids);
   Q_INVOKABLE bool isTrackUncensored(const QString &trackId) const;
 
   bool hideAiTracks() const;
@@ -541,6 +558,9 @@ private:
   QSet<QString> m_aiDetected;
   QVariantList m_aiEvents;
   QString m_aiLogStatus;
+  QString m_aiYandexProbeStatus = QStringLiteral("Карточка ещё не проверена");
+  QString m_aiYandexProbeDetails;
+  bool m_aiYandexProbeBusy = false;
   bool m_aiAuditNotifyPending = false;
   QSet<QString> m_aiDislikesConfirmed;
   int m_aiSkipped = 0;

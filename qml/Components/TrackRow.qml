@@ -51,12 +51,13 @@ Item {
     property color uncensoredBadgeColor: AppTheme.info
 
     readonly property bool showAiBadge: {
-        if (!root.hasController || root.trackId.length === 0) {
+        if (!root.hasController || root.trackId.length === 0 || root.trackId.trim().toLowerCase().startsWith("local:")) {
             return false
         }
 
         // ИИ-трек, если хотя бы один его исполнитель есть в базе Slopless.
         root.controller.aiRevision
+        if (root.controller.isAiTrackId(root.trackId)) return true
 
         if (root.artists && root.artists.length > 0) {
             for (let i = 0; i < root.artists.length; ++i) {

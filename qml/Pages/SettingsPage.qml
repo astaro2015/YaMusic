@@ -526,7 +526,7 @@ Item {
                 id: aiSettings
                 width: parent.width; spacing: 8
                 visible: root.settingsTab === 3
-                Text { width: parent.width; color: AppTheme.textSecondary; wrapMode: Text.Wrap; text: qsTr("Проверка ID исполнителей по Slopless и ручному списку. Аудио не анализируется. Отсутствие совпадения не доказывает, что трек создан человеком.") }
+                Text { width: parent.width; color: AppTheme.textSecondary; wrapMode: Text.Wrap; text: qsTr("Проверка ID исполнителей и треков по Slopless (если ID треков есть в JSON) и ручным спискам. Значок AI остаётся при отключённом автопропуске. Аудио не анализируется. Отсутствие совпадения не доказывает, что трек создан человеком.") }
                 Rectangle {
                     width: parent.width
                     height: 1
@@ -577,6 +577,95 @@ Item {
 
                 Text {
                     width: parent.width
+                    color: AppTheme.textPrimary
+                    font.weight: Font.DemiBold
+                    text: qsTr("Текущий онлайн-трек")
+                }
+                Text {
+                    width: parent.width
+                    color: AppTheme.textSecondary
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    text: root.controller && root.controller.currentTrackId.length > 0
+                        ? root.controller.currentTrackTitle + " / " + root.controller.currentTrackArtist
+                        : qsTr("Трек не выбран")
+                }
+                Text {
+                    width: parent.width
+                    color: AppTheme.textSecondary
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    text: root.controller ? root.controller.currentAiReason() : ""
+                }
+                Flow {
+                    width: parent.width
+                    spacing: 8
+                    ModernButton {
+                        text: qsTr("Отметить текущий трек")
+                        enabled: !!root.controller && !root.controller.currentTrackLocal && /^[1-9][0-9]{0,19}$/.test(root.controller.currentTrackId) && !root.controller.isManualAiEntry(root.controller.currentTrackId, false)
+                        onClicked: if (enabled) root.controller.setManualAiEntry(root.controller.currentTrackId, false, true)
+                    }
+                    ModernButton {
+                        text: qsTr("Снять отметку трека")
+                        enabled: !!root.controller && !root.controller.currentTrackLocal && /^[1-9][0-9]{0,19}$/.test(root.controller.currentTrackId) && root.controller.isManualAiEntry(root.controller.currentTrackId, false)
+                        onClicked: if (enabled) root.controller.setManualAiEntry(root.controller.currentTrackId, false, false)
+                    }
+                    ModernButton {
+                        text: qsTr("Отметить основного исполнителя")
+                        enabled: !!root.controller && !root.controller.currentTrackLocal && /^[1-9][0-9]{0,19}$/.test(root.controller.currentTrackArtistId) && !root.controller.isManualAiEntry(root.controller.currentTrackArtistId, true)
+                        onClicked: if (enabled) root.controller.setManualAiEntry(root.controller.currentTrackArtistId, true, true)
+                    }
+                    ModernButton {
+                        text: qsTr("Снять отметку исполнителя")
+                        enabled: !!root.controller && !root.controller.currentTrackLocal && /^[1-9][0-9]{0,19}$/.test(root.controller.currentTrackArtistId) && root.controller.isManualAiEntry(root.controller.currentTrackArtistId, true)
+                        onClicked: if (enabled) root.controller.setManualAiEntry(root.controller.currentTrackArtistId, true, false)
+                    }
+                }
+
+                Text {
+                    width: parent.width
+                    color: AppTheme.textPrimary
+                    font.weight: Font.DemiBold
+                    text: qsTr("Маркировка Яндекса: диагностика")
+                }
+                Text {
+                    width: parent.width
+                    color: AppTheme.textSecondary
+                    wrapMode: Text.Wrap
+                    text: qsTr("Запрашивает полную карточку текущего онлайн-трека. Пока формат официальной метки не подтверждён, запрос не влияет на AI-бейдж, пропуск или дизлайк. В журнал записываются ограниченные имена полей и типы, а не полный ответ или токен.")
+                }
+                Flow {
+                    width: parent.width
+                    spacing: 8
+                    ModernButton {
+                        text: qsTr("Проверить метку текущего трека")
+                        enabled: !!root.controller && !root.controller.aiYandexProbeBusy && !root.controller.currentTrackLocal && root.controller.currentTrackId.length > 0
+                        onClicked: if (enabled) root.controller.probeCurrentYandexAiLabel()
+                    }
+                    ModernButton {
+                        text: qsTr("Сбросить результат")
+                        enabled: !!root.controller && (root.controller.aiYandexProbeBusy || root.controller.aiYandexProbeDetails.length > 0 || root.controller.aiYandexProbeStatus !== "Карточка ещё не проверена")
+                        onClicked: if (enabled) root.controller.clearAiProbeResult()
+                    }
+                }
+                Text {
+                    width: parent.width
+                    color: AppTheme.textSecondary
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    text: root.controller ? root.controller.aiYandexProbeStatus : ""
+                }
+                Text {
+                    width: parent.width
+                    visible: root.controller && root.controller.aiYandexProbeDetails.length > 0
+                    color: AppTheme.textSecondary
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    text: root.controller ? root.controller.aiYandexProbeDetails : ""
+                }
+                Text {
+                    width: parent.width
+                    textFormat: Text.PlainText
                     text: root.controller ? root.controller.aiDatabaseStatus : ""
                     color: AppTheme.textSecondary
                     font.pixelSize: 12
@@ -616,15 +705,45 @@ Item {
                         emphasized: true
                         onClicked: if (root.controller) {
                             root.controller.manualAiArtists = manualAiIds.text
-                            manualAiIds.text = root.controller.manualAiArtists
                         }
+                    }
+                }
+                Text { width: parent.width; color: AppTheme.textPrimary; wrapMode: Text.Wrap; text: qsTr("Ручные отметки треков (ID через запятую)") }
+                RowLayout {
+                    width: parent.width
+                    ModernTextField {
+                        id: manualAiTrackIds
+                        Layout.fillWidth: true
+                        text: root.controller ? root.controller.manualAiTracks : ""
+                        placeholderText: "155578379"
+                        selectByMouse: true
+                    }
+                    ModernButton {
+                        text: qsTr("Сохранить")
+                        glyph: "check"
+                        onClicked: if (root.controller) {
+                            root.controller.manualAiTracks = manualAiTrackIds.text
+                        }
+                    }
+                }
+                Text { width: parent.width; color: AppTheme.textSecondary; wrapMode: Text.Wrap; text: qsTr("Ручная отметка не подтверждает происхождение записи. Снятие отметки не удаляет совпадение Slopless и не отменяет отправленный дизлайк. Автопропуск и скрытие управляются отдельно.") }
+                Connections {
+                    target: root.controller
+                    function onAiChanged() {
+                        if (!manualAiIds.activeFocus) manualAiIds.text = root.controller.manualAiArtists
+                        if (!manualAiTrackIds.activeFocus) manualAiTrackIds.text = root.controller.manualAiTracks
                     }
                 }
                 Text { width: parent.width; color: AppTheme.textSecondary; wrapMode: Text.WrapAnywhere; text: root.controller ? "SHA-256 базы: " + (root.controller.aiFingerprint || "нет") : "" }
                 ModernButton { text: qsTr("Безопасный самотест"); glyph: "check"; enabled: !!root.controller; onClicked: root.aiTestResult = root.controller.aiSelfTest() }
                 Text { width: parent.width; color: AppTheme.textSecondary; wrapMode: Text.Wrap; text: root.aiTestResult }
                 Text { width: parent.width; color: AppTheme.textSecondary; wrapMode: Text.Wrap; text: qsTr("Проверки включают кандидатов предзагрузки; пропуски считаются отдельно. Счётчики за текущий запуск.") }
-                ModernButton { text: root.showAiEvents ? qsTr("Скрыть журнал событий") : qsTr("Журнал событий (до 150)"); glyph: "aiControl"; onClicked: root.showAiEvents = !root.showAiEvents }
+                Flow {
+                    width: parent.width
+                    spacing: 8
+                    ModernButton { text: root.showAiEvents ? qsTr("Скрыть журнал событий") : qsTr("Журнал событий (до 150)"); glyph: "aiControl"; onClicked: root.showAiEvents = !root.showAiEvents }
+                    ModernButton { text: qsTr("Очистить журнал AI"); enabled: !!root.controller; onClicked: if (enabled) root.controller.clearAiEvents() }
+                }
                 Text { width: parent.width; visible: root.showAiEvents; color: AppTheme.textSecondary; wrapMode: Text.WrapAnywhere; text: root.controller ? root.controller.aiLogStatus : "" }
                 Repeater {
                     model: root.showAiEvents && root.controller ? root.controller.aiEvents : []

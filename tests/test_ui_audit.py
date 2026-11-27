@@ -98,11 +98,57 @@ class UiAudit(unittest.TestCase):
         self.assertIn('Bit-perfect до ЦАП требует проверки', settings)
         self.assertIn('Нет автоматического перехода в Shared', settings)
 
+    def test_yandex_ai_probe_is_diagnostic(self):
+        settings = read('qml/Pages/SettingsPage.qml')
+        controller = read('src/Core/AppController.cpp')
+        client = read('src/Yandex/YandexClient.cpp')
+        self.assertIn('controller.probeCurrentYandexAiLabel()', settings)
+        self.assertIn('root.controller.clearAiProbeResult()', settings)
+        self.assertIn('root.controller.aiYandexProbeDetails', settings)
+        self.assertIn('!root.controller.currentTrackLocal', settings)
+        self.assertIn('m_trackService->cancelAiLabelProbe()', controller)
+        self.assertIn('recordAiEvent(QStringLiteral("Яндекс: диагностика full-info")', controller)
+        self.assertIn('m_aiYandexProbeDetails = summary', controller)
+        self.assertIn('QNetworkRequest::ManualRedirectPolicy', client)
+        self.assertIn('AiLabelProbe::maxBytes, 10000', client)
+        policy = controller.split('bool AppController::isAiTrack(const Track &track) const {', 1)[1].split('bool AppController::currentTrackIsAi()', 1)[0]
+        self.assertNotIn('AiLabelProbe', policy)
+        self.assertNotIn('m_aiYandexProbe', policy)
+
+    def test_ai_badges_independent_of_skip_and_explain_source(self):
+        for name in ('NowPlayingBar', 'MiniPlayer', 'ExpandedNowPlaying'):
+            text = read(f'qml/Components/{name}.qml')
+            self.assertIn('return root.controller.currentTrackIsAi()', text)
+            self.assertIn('visible: root.currentTrackAi', text)
+            self.assertIn('root.controller.currentAiReason()', text)
+            self.assertNotIn('root.controller.skipAiTracks', text)
+        self.assertIn('root.trackId.trim().toLowerCase().startsWith("local:")', read('qml/Components/TrackRow.qml'))
+
     def test_local_context_menu(self):
         menu = read('qml/Components/TrackContextMenu.qml')
         self.assertIn('!root.trackId.trim().toLowerCase().startsWith("local:")', menu)
-        self.assertEqual(menu.count('enabled: root.onlineTrack'), 7)
+        self.assertEqual(menu.count('enabled: root.onlineTrack'), 10)
+        self.assertIn('visible: !subMenu || root.onlineTrack', menu)
+        self.assertIn('setManualAiEntry(root.trackId, false, !marked)', menu)
+        self.assertIn('setManualAiEntry(root.artistId, true, !marked)', menu)
+        self.assertIn('root.controller.aiContextReason(root.trackId, root.artistId)', menu)
         self.assertIn('root.controller.copyTrack(root.trackTitle, root.artist)', menu)
+
+
+    def test_ai_settings_quick_actions(self):
+        settings = read('qml/Pages/SettingsPage.qml')
+        controller_h = read('src/Core/AppController.h')
+        controller_cpp = read('src/Core/AppController.cpp')
+        self.assertIn('text: qsTr("Отметить текущий трек")', settings)
+        self.assertIn('text: qsTr("Снять отметку трека")', settings)
+        self.assertIn('text: qsTr("Отметить основного исполнителя")', settings)
+        self.assertIn('text: qsTr("Снять отметку исполнителя")', settings)
+        self.assertIn('text: qsTr("Очистить журнал AI")', settings)
+        self.assertIn('Q_INVOKABLE void clearAiProbeResult();', controller_h)
+        self.assertIn('Q_INVOKABLE void clearAiEvents();', controller_h)
+        self.assertIn('QString aiYandexProbeDetails() const { return m_aiYandexProbeDetails; }', controller_h)
+        self.assertIn('void AppController::clearAiProbeResult()', controller_cpp)
+        self.assertIn('void AppController::clearAiEvents()', controller_cpp)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

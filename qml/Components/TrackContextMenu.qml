@@ -6,6 +6,19 @@ import YaMusic 1.0
 // плюс запуск «Моей волны» по этому треку.
 ModernMenu {
     id: root
+    width: 350
+    delegate: ModernMenuItem {
+        id: submenuItem
+        visible: !subMenu || root.onlineTrack
+        height: visible ? implicitHeight : 0
+        arrow: Text {
+            visible: !!submenuItem.subMenu
+            x: submenuItem.width - width - 10
+            anchors.verticalCenter: parent.verticalCenter
+            text: "›"
+            color: AppTheme.textSecondary
+        }
+    }
 
     property var controller
     property string trackId: ""
@@ -75,6 +88,37 @@ ModernMenu {
             if (root.hasController) {
                 root.controller.toggleDislike(root.trackId, root.disliked)
             }
+        }
+    }
+
+    ModernMenu {
+        title: qsTr("Блокировка ИИ")
+        width: 350
+        enabled: root.onlineTrack && root.hasController
+        ModernMenuItem {
+            text: root.hasController ? root.controller.aiContextReason(root.trackId, root.artistId) : qsTr("Сейчас: источник не определён")
+            enabled: false
+        }
+        TrackMenuSeparator {}
+        ModernMenuItem {
+            readonly property bool marked: {
+                if (!root.hasController) return false
+                root.controller.aiRevision
+                return root.controller.isManualAiEntry(root.trackId, false)
+            }
+            text: marked ? qsTr("Снять ручную отметку трека") : qsTr("Заблокировать трек")
+            enabled: root.onlineTrack && root.hasController && /^[1-9][0-9]{0,19}$/.test(root.trackId)
+            onTriggered: root.controller.setManualAiEntry(root.trackId, false, !marked)
+        }
+        ModernMenuItem {
+            readonly property bool marked: {
+                if (!root.hasController) return false
+                root.controller.aiRevision
+                return root.controller.isManualAiEntry(root.artistId, true)
+            }
+            text: marked ? qsTr("Снять отметку основного исполнителя") : qsTr("Заблокировать основного исполнителя")
+            enabled: root.onlineTrack && root.hasController && /^[1-9][0-9]{0,19}$/.test(root.artistId)
+            onTriggered: root.controller.setManualAiEntry(root.artistId, true, !marked)
         }
     }
 

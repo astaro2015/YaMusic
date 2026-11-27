@@ -23,5 +23,21 @@ class PlayerSurfaceTests(unittest.TestCase):
     def test_now_playing_cover_has_nontransparent_backplate(self):
         self.assertIn('color: AppTheme.panelSecondary', read("qml/Components/NowPlayingBar.qml"))
 
+    def test_now_playing_cover_uses_panel_height(self):
+        text = read("qml/Components/NowPlayingBar.qml")
+        self.assertIn('height: 124', text)
+        self.assertIn('Math.min(height - 16,', text)
+        self.assertIn('Math.max(84, 84 + (width - 1100) / 10)', text)
+        self.assertIn('anchors.leftMargin: 8', text)
+        self.assertIn('anchors.topMargin: 8', text)
+        self.assertIn('anchors.bottomMargin: 8', text)
+        cover = text.split('id: cover', 1)[1].split('ColumnLayout {', 1)[0]
+        for dimension in ('Width', 'Height'):
+            for bound in ('minimum', 'preferred', 'maximum'):
+                self.assertIn(f'Layout.{bound}{dimension}: root.coverSide', cover)
+        self.assertIn('fillMode: Image.PreserveAspectCrop', cover)
+        self.assertIn('clip: true', cover)
+        self.assertNotIn('Layout.preferredWidth: 58', cover)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

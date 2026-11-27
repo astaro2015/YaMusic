@@ -6,6 +6,8 @@
 #include "../src/Yandex/YandexClient.h"
 #include "../src/Yandex/Catalog/ArtistService.h"
 #include "../src/Yandex/Catalog/TrackService.h"
+#include "../src/Yandex/Catalog/AiLabelProbe.h"
+#include "../src/Yandex/BoundedReply.h"
 #include "../src/Yandex/Catalog/StationService.h"
 #include "../src/Yandex/Personal/PlaylistService.h"
 #include "../src/Yandex/Personal/MyWaveModel.h"
@@ -72,6 +74,11 @@ public:
   }
   QNetworkReply *get(const QString &path) override {
     return new FakeReply(path, response(path), this);
+  }
+  QNetworkReply *getAiLabelProbe(const QString &id) override {
+    if (!AiLabelProbe::validId(id)) return nullptr;
+    const auto path = QStringLiteral("/tracks/") + id + QStringLiteral("/full-info");
+    return boundedReply(new FakeReply(path, response(path), this), AiLabelProbe::maxBytes, 10000);
   }
 };
 class TestPlaylistService : public PlaylistService {
@@ -226,6 +233,61 @@ private slots:
     QTest::qWait(150);
     QCOMPARE(received, QStringList({"2"})); QCOMPARE(errors, 0);
     QCOMPARE(requests, QStringList({"/tracks/1/similar", "/tracks/2/similar"}));
+  }
+  void aiLabelProbeIsBoundedAndRedacted() {
+    const QByteArray body = R"({"result":{"track":{"id":"123","title":"private-title","aiUsage":{"type":"FULLY_GENERATED","authorization":"private-secret","unknown":"private-value","label":"Трек полностью создан с использованием ИИ","flag":true}},"similarTracks":[{"aiUsage":"PARTIAL"}]}})";
+    const auto info = AiLabelProbe::summarize(body, "123");
+    QVERIFY(info.valid);
+    QVERIFY(info.text.contains("result.track.aiUsage.type=enum:FULLY_GENERATED"));
+    QVERIFY(info.text.contains("public-label:full"));
+    QVERIFY(info.text.contains("bool:true"));
+    QVERIFY(!info.text.contains("private-"));
+    QVERIFY(!info.text.contains("authorization"));
+    QVERIFY(!info.text.contains("enum:PARTIAL"));
+    QVERIFY(!AiLabelProbe::summarize(body, "124").valid);
+    QVERIFY(!AiLabelProbe::summarize(body, "local:123").valid);
+    QVERIFY(!AiLabelProbe::summarize("{}", "123").valid);
+    QVERIFY(!AiLabelProbe::summarize(QByteArray(AiLabelProbe::maxBytes + 1, 'x'), "123").valid);
+    QVERIFY(!AiLabelProbe::validId("123/../456"));
+    QVERIFY(!AiLabelProbe::validId("123\n"));
+  }
+  void aiLabelProbeFindsNestedCandidatesWithoutLoggingUnknownValues() {
+    const auto nested = AiLabelProbe::summarize(R"({"result":{"track":{"id":123,"details":{"properties":{"aiGeneration":"FULLY_GENERATED","secretToken":"private-secret"},"other":"private-value"},"albums":[{"aiUsage":"PARTIAL"}]},"recommendations":[{"aiUsage":"PARTIAL"}],"labels":[{"type":"AI"}]}})", "123");
+    QVERIFY(nested.valid);
+    QVERIFY(nested.text.contains("result.track.details.properties.aiGeneration=enum:FULLY_GENERATED"));
+    QVERIFY(nested.text.contains("result.labels[].type=enum:AI"));
+    QVERIFY(!nested.text.contains("private-"));
+    QVERIFY(!nested.text.contains("secretToken"));
+    QVERIFY(!nested.text.contains("enum:PARTIAL"));
+    const auto limited = AiLabelProbe::summarize(R"({"result":{"track":{"id":123,"labels":[true,true,true,true,true,true,true,true,true]}}})", "123");
+    QVERIFY(limited.valid);
+    QVERIFY(limited.text.contains("diagnostic-truncated"));
+  }
+  void aiLabelProbeCancelsAndRejectsLocalRequests() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestTrackService service(&auth);
+    QStringList requests, received;
+    QList<bool> valid;
+    service.client->response = [&](const QString &path) -> Response {
+      requests.append(path);
+      if (path.contains("/3/")) return {QByteArray(AiLabelProbe::maxBytes + 1, 'x'), 0};
+      const QByteArray id = path.section('/', 2, 2).toUtf8();
+      return {QByteArray("{\"result\":{\"track\":{\"id\":\"") + id + "\"}}}", id == "1" ? 100 : 0};
+    };
+    connect(&service, &TrackService::aiLabelProbeFinished, this,
+        [&](const QString &id, bool ok, const QString &) { received.append(id); valid.append(ok); });
+    service.loadAiLabelProbe("1");
+    service.loadAiLabelProbe("2");
+    QTRY_COMPARE(received, QStringList({"2"}));
+    QCOMPARE(valid, QList<bool>({true}));
+    QTest::qWait(150);
+    QCOMPARE(received, QStringList({"2"}));
+    service.loadAiLabelProbe("local:1");
+    QCOMPARE(valid.last(), false);
+    QCOMPARE(requests, QStringList({"/tracks/1/full-info", "/tracks/2/full-info"}));
+    service.loadAiLabelProbe("3");
+    QTRY_COMPARE(received.last(), QString("3"));
+    QCOMPARE(valid.last(), false);
   }
   void waveHistoryAndDuplicates() {
     MyWaveModel model;

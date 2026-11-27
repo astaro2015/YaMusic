@@ -319,6 +319,14 @@ Window {
                 visible: root.currentTrackAi
                 text: "AI"
                 badgeColor: AppTheme.warning
+                ToolTip.visible: aiBadgeHover.hovered
+                ToolTip.text: {
+                    if (!root.hasController) return ""
+                    root.controller.aiRevision
+                    root.controller.currentTrackId
+                    return root.controller.currentAiReason() + " — " + qsTr("отметка, не анализ звука")
+                }
+                HoverHandler { id: aiBadgeHover }
             }
 
             Row {

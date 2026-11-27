@@ -77,6 +77,11 @@ Rectangle {
 
     height: 124
 
+    // 108 px при широком окне, 84 px при минимальной ширине 1100.
+    // Высота панели не меняется; на узком окне оставляем место тексту.
+    readonly property int coverSide: Math.round(Math.min(height - 16,
+        Math.max(84, 84 + (width - 1100) / 10)))
+
     color: AppTheme.panel
 
     border.color: root.hasPlayerAccent
@@ -159,10 +164,10 @@ Rectangle {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: 18
+        anchors.leftMargin: 8
         anchors.rightMargin: 18
-        anchors.topMargin: 12
-        anchors.bottomMargin: 12
+        anchors.topMargin: 8
+        anchors.bottomMargin: 8
 
         spacing: 0
 
@@ -187,8 +192,14 @@ Rectangle {
             Image {
                 id: cover
 
-                Layout.preferredWidth: 58
-                Layout.preferredHeight: 58
+                Layout.minimumWidth: root.coverSide
+                Layout.preferredWidth: root.coverSide
+                Layout.maximumWidth: root.coverSide
+                Layout.minimumHeight: root.coverSide
+                Layout.preferredHeight: root.coverSide
+                Layout.maximumHeight: root.coverSide
+                Layout.alignment: Qt.AlignVCenter
+                clip: true
 
                 source: root.hasTrack && root.controller.currentTrackCoverUri
                     ? "image://yandex/" + root.controller.currentTrackCoverUri
@@ -301,6 +312,14 @@ Rectangle {
                         visible: root.currentTrackAi
                         text: "AI"
                         badgeColor: AppTheme.warning
+                        ToolTip.visible: aiBadgeHover.hovered
+                        ToolTip.text: {
+                            if (!root.hasController) return ""
+                            root.controller.aiRevision
+                            root.controller.currentTrackId
+                            return root.controller.currentAiReason() + " — " + qsTr("отметка, не анализ звука")
+                        }
+                        HoverHandler { id: aiBadgeHover }
                     }
 
                     Badge {
