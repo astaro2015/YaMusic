@@ -20,6 +20,9 @@ Rectangle {
         root.hasController &&
         String(root.controller.currentTrackTitle || "").length > 0
 
+    readonly property bool hardwareMuted: root.hasController && !!root.controller.playbackSettingsController && root.controller.playbackSettingsController.hardwareMuted === true
+    readonly property bool volumeAdjustable: !root.hasController || !root.controller.playbackSettingsController ||
+        !root.controller.playbackSettingsController.nativeOutput || root.controller.playbackSettingsController.hardwareVolumeAvailable === true || root.controller.volume < 1
     readonly property bool loading:
         root.hasController && root.controller.playbackState === 1
 
@@ -51,6 +54,10 @@ Rectangle {
 
     // Бейджи текущего трека: AI и «Без цензуры». Считаем через контроллер,
     // ревизии пересчитывают привязку после загрузки списков.
+    readonly property bool currentTopMatch: root.hasTrack && !root.currentTrackAi && root.controller.aiTopMatched === true
+    readonly property bool currentBitPerfect: root.hasTrack && root.playing &&
+        !!root.controller.playbackSettingsController && root.controller.playbackSettingsController.bitPerfectCandidate === true
+
     readonly property bool currentTrackAi: {
         if (!root.hasController) {
             return false
@@ -308,8 +315,26 @@ Rectangle {
                 Row {
                     Layout.fillWidth: true
 
-                    visible: root.hasTrack && (root.currentTrackAi || root.currentTrackUncensored)
+                    visible: root.hasTrack && (root.currentTrackAi || root.currentTrackUncensored || root.currentBitPerfect || root.currentTopMatch)
                     spacing: 4
+
+                    Badge {
+                        visible: root.currentTopMatch
+                        text: "AI?"
+                        badgeColor: AppTheme.warning
+                        ToolTip.visible: topHover.hovered
+                        ToolTip.text: qsTr("iimuzyka.top: совпадение карточки одного из исполнителей; не доказательство генерации трека, не блокирует")
+                        HoverHandler { id: topHover }
+                    }
+                    Badge {
+                        objectName: "bitPerfectBadge"
+                        visible: root.currentBitPerfect
+                        text: "BP*"
+                        badgeColor: AppTheme.info
+                        ToolTip.visible: bpHover.hovered
+                        ToolTip.text: qsTr("Bit-perfect: целочисленный прямой тракт, формат WASAPI подтверждён, пропуски не обнаружены. Физический выход ЦАП не измерен.")
+                        HoverHandler { id: bpHover }
+                    }
 
                     Badge {
                         visible: root.currentTrackAi
@@ -989,13 +1014,14 @@ Rectangle {
                 Icon {
                     anchors.centerIn: parent
 
-                    glyph: root.controller && root.controller.volume > 0 ? "volume" : "volumeOff"
+                    glyph: root.controller && root.controller.volume > 0 && !root.hardwareMuted ? "volume" : "volumeOff"
                     color: AppTheme.textSecondary
                     size: 20
                 }
 
                 MouseArea {
                     id: volumeMouseArea
+                    enabled: root.volumeAdjustable
 
                     anchors.fill: parent
                     hoverEnabled: true
@@ -1006,16 +1032,12 @@ Rectangle {
                             return
                         }
 
-                        if (root.controller.volume > 0) {
-                            root.controller.setVolume(0)
-                        } else {
-                            root.controller.setVolume(1)
-                        }
+                        if (!root.hardwareMuted) root.controller.toggleVolumeSilence()
                     }
                 }
 
                 PlayerTip {
-                    text: root.controller && root.controller.volume > 0
+                    text: root.hardwareMuted ? qsTr("Аппаратный Mute включён в Windows; снимите его в системном регуляторе") : root.controller && root.controller.volume > 0
                         ? qsTr("Выключить звук")
                         : qsTr("Включить звук")
                     target: volumeMouseArea
@@ -1072,6 +1094,7 @@ Rectangle {
 
             ModernSlider {
                 id: volumeSlider
+                enabled: root.volumeAdjustable
                 accentColor: root.playerAccent
 
                 Layout.minimumWidth: 45

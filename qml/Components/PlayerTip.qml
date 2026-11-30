@@ -10,6 +10,8 @@ Popup {
     // MouseArea кнопки: подсказка видна, пока в неё наведён курсор.
     property var target: null
     property string text: ""
+    property color tipAccent: AppTheme.accent
+    property color tipText: AppTheme.dark ? AppTheme.macchiatoCrust : AppTheme.accentOn
 
     // Для кнопок у правого края: подсказка прижимается вправо, чтобы
     // не выйти за окно.
@@ -38,9 +40,9 @@ Popup {
         // Капсула: радиус равен половине высоты, а не «коробка» со скруглением.
         radius: height / 2
         color: Qt.rgba(
-            AppTheme.accent.r,
-            AppTheme.accent.g,
-            AppTheme.accent.b,
+            root.tipAccent.r,
+            root.tipAccent.g,
+            root.tipAccent.b,
             0.82
         )
         border.width: 1
@@ -50,7 +52,7 @@ Popup {
     contentItem: Text {
         text: root.text
         // На светлом голубом (тёмная тема) нужен контрастный тёмный текст.
-        color: AppTheme.dark ? AppTheme.macchiatoCrust : AppTheme.accentOn
+        color: root.tipText
         font.pixelSize: 10
         font.weight: Font.Medium
 

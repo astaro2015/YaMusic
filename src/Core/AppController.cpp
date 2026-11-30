@@ -1,3 +1,4 @@
+#include <QScreen>
 #include "PortablePaths.h"
 #include "AppController.h"
 #include <QStringList>
@@ -11,6 +12,7 @@
 #include "../Yandex/Catalog/AiLabelProbe.h"
 #include "../Yandex/Catalog/AiCredits.h"
 #include "../Playback/AiSourcePolicy.h"
+#include "../Playback/Preloader.h"
 #include "../Yandex/Catalog/ArtistService.h"
 #include "../Yandex/Catalog/CensorService.h"
 #include "../Yandex/Catalog/GenreService.h"
@@ -32,6 +34,8 @@
 #include <QClipboard>
 #include <QPointer>
 #include <QGuiApplication>
+#include <QEvent>
+#include <QPlatformSurfaceEvent>
 #include <QSettings>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -93,6 +97,51 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
       m_ynisonReporter(new YnisonReporter(m_ynisonClient, m_playerService, m_queueService, this)) {
   Q_ASSERT(m_auth != nullptr);
   Q_ASSERT(m_accountService != nullptr);
+  m_playerService->setMeterMode(m_themeController->miniMeterMode());
+  connect(m_themeController,&ThemeController::miniMeterModeChanged,this,[this]{
+    m_playerService->setMeterMode(m_themeController->miniMeterMode());
+  });
+  m_aiTopTimer.setSingleShot(true);
+  m_aiTopTimer.setInterval(5000);
+  connect(&m_aiTopTimer,&QTimer::timeout,this,[this](){
+    const auto track=m_playbackController->currentTrack();
+    if((!m_aiTopManual && !m_aiService->topAutoEnabled()) || track.id.isEmpty() || track.isLocal() || isLocalTrackId(track.id)) {
+      m_aiTopManual=false; emit aiStatusChanged(); return;
+    }
+    const auto count=qMin<qsizetype>(track.artists.size(),16);
+    const auto generation=m_aiTopGeneration;
+    // One bounded queue for the current track. On rate limit or in-flight
+    // request, retry the same index, not an obsolete track's history.
+    while(m_aiTopIndex<count) {
+      const auto &artist=track.artists.at(m_aiTopIndex);
+      const bool accepted=m_aiService->checkTopArtist(artist.id,artist.name,m_aiTopManual);
+      if(generation!=m_aiTopGeneration)return;
+      if(!accepted) {
+        m_aiTopTimer.start(m_aiService->topRetryDelayMs());emit aiStatusChanged();return;
+      }
+      ++m_aiTopIndex;
+    }
+    m_aiTopManual=false;
+    // Current track always has priority; refresh the candidate on each retry.
+    // This is a separate opt-in and only the nearest actual preload candidate.
+    if(m_aiService->topAutoEnabled()&&m_aiService->topPrefetchEnabled()){
+      const auto next=m_playbackController->preloader()->firstUpcomingForAi();
+      if(!next.id.isEmpty()&&!next.isLocal()&&!isLocalTrackId(next.id)&&next.id!=track.id){
+        const auto limit=qMin<qsizetype>(next.artists.size(),4);
+        QStringList key{next.id};
+        for(qsizetype i=0;i<limit;++i){key<<next.artists.at(i).id<<next.artists.at(i).name;}
+        if(key!=m_aiTopPrefetchKey){m_aiTopPrefetchKey=key;m_aiTopPrefetchIndex=0;}
+        while(m_aiTopPrefetchIndex<limit){
+          const auto &artist=next.artists.at(m_aiTopPrefetchIndex);
+          const bool accepted=m_aiService->checkTopArtist(artist.id,artist.name,false);
+          if(generation!=m_aiTopGeneration)return;
+          if(!accepted){m_aiTopTimer.start(m_aiService->topRetryDelayMs());emit aiStatusChanged();return;}
+          ++m_aiTopPrefetchIndex;
+        }
+      } else {m_aiTopPrefetchKey.clear();m_aiTopPrefetchIndex=0;}
+    }
+    emit aiStatusChanged();
+  });
 
   // Скрытие AI-треков: настройка хранится между запусками, а общий
   // фильтр моделей пересобирает все списки сразу.
@@ -221,7 +270,10 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
   connect(m_queueService, &QueueService::queueChanged, this, [this]() {
     emit queueChanged();
     emit playbackSourceChanged();
+    scheduleAiTopPrefetch();
   });
+  connect(m_preloadController,&PreloadController::enabledChanged,this,&AppController::scheduleAiTopPrefetch);
+  connect(m_preloadController,&PreloadController::aheadCountChanged,this,&AppController::scheduleAiTopPrefetch);
 
   connect(m_queueService, &QueueService::currentChanged, this,
           &AppController::queueChanged);
@@ -289,6 +341,7 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
 }
 
 AppController::~AppController() {
+  setMiniMeterWindow(nullptr, false);
   // Cancel catalogue callbacks before audio shutdown can emit track changes.
   ++m_aiCreditsEpoch;
   m_aiYandexEnabled = false;
@@ -542,6 +595,7 @@ void AppController::connectPlayback() {
             m_trackService->cancelAiCredits();
             m_aiCreditsStatus.clear();
             scheduleAiCredits();
+            scheduleAiTop();
             m_trackService->cancelSimilarTracks();
             m_aiYandexProbeBusy = false;
             m_trackService->cancelAiLabelProbe();
@@ -1171,6 +1225,63 @@ void AppController::recordAiEvent(const QString &event, const Track &track, cons
 QString AppController::aiFingerprint() const { return m_aiService->fingerprint(); }
 QString AppController::aiSelfTest() const { return m_aiService->selfTest(); }
 
+bool AppController::aiTopAutoEnabled() const { return m_aiService->topAutoEnabled(); }
+void AppController::scheduleAiTop() {
+  m_aiTopTimer.stop();++m_aiTopGeneration;m_aiTopIndex=0;m_aiTopManual=false;
+  m_aiTopPrefetchKey.clear();m_aiTopPrefetchIndex=0;
+  const auto track=m_playbackController->currentTrack();
+  if(m_aiService->topAutoEnabled()&&!track.isLocal()&&!isLocalTrackId(track.id)&&!track.artists.isEmpty())m_aiTopTimer.start(0);
+  emit aiStatusChanged();
+}
+void AppController::setAiTopAutoEnabled(bool enabled) {
+  m_aiService->setTopAutoEnabled(enabled);
+  scheduleAiTop();
+}
+bool AppController::aiTopPrefetchEnabled() const { return m_aiService->topPrefetchEnabled(); }
+void AppController::setAiTopPrefetchEnabled(bool enabled){
+  m_aiService->setTopPrefetchEnabled(enabled);
+  m_aiTopPrefetchKey.clear();m_aiTopPrefetchIndex=0;
+  if(enabled)scheduleAiTopPrefetch();
+}
+void AppController::scheduleAiTopPrefetch(){
+  if(m_aiTopTimer.isActive()||m_aiTopManual||!m_aiService->topAutoEnabled()||!m_aiService->topPrefetchEnabled())return;
+  const auto track=m_playbackController->currentTrack();
+  if(track.id.isEmpty()||track.isLocal()||isLocalTrackId(track.id))return;
+  m_aiTopTimer.start(0);
+}
+QString AppController::aiTopCacheStatus() const {return m_aiService->topCacheStatus();}
+void AppController::clearAiTopCache(){
+  m_aiTopTimer.stop();++m_aiTopGeneration;m_aiTopManual=false;
+  m_aiTopIndex=m_playbackController->currentTrack().artists.size();
+  m_aiTopPrefetchKey.clear();m_aiTopPrefetchIndex=0;
+  m_aiService->clearTopCache();
+}
+QString AppController::aiTopStatus() const {
+  const auto track=m_playbackController->currentTrack();
+  if(track.isLocal()||isLocalTrackId(track.id)||track.artists.isEmpty())return QStringLiteral("iimuzyka.top: нет онлайн-исполнителя");
+  QStringList states;
+  if(m_aiTopTimer.isActive())states << QStringLiteral("iimuzyka.top: проверка запланирована (%1/%2 текущих исполнителей)").arg(qMin(m_aiTopIndex,qMin<qsizetype>(track.artists.size(),16))).arg(qMin<qsizetype>(track.artists.size(),16));
+  for(qsizetype i=0;i<qMin<qsizetype>(track.artists.size(),16);++i){
+    const auto &artist=track.artists.at(i);
+    states << artist.name.left(256)+QStringLiteral(": ")+m_aiService->topStatus(artist.id,artist.name);
+  }
+  if(track.artists.size()>16)states << QStringLiteral("Показаны первые 16 исполнителей (лимит запросов)");
+  return states.join(QLatin1Char('\n'));
+}
+bool AppController::aiTopMatched() const {
+  const auto track=m_playbackController->currentTrack();
+  if(track.isLocal()||isLocalTrackId(track.id))return false;
+  for(qsizetype i=0;i<qMin<qsizetype>(track.artists.size(),16);++i){
+    const auto &artist=track.artists.at(i);
+    if(m_aiService->topMatched(artist.id,artist.name))return true;
+  }
+  return false;
+}
+void AppController::checkAiTopArtist() {
+  const auto track=m_playbackController->currentTrack();
+  if(track.isLocal()||isLocalTrackId(track.id)||track.artists.isEmpty()||m_aiTopManual)return;
+  ++m_aiTopGeneration;m_aiTopIndex=0;m_aiTopManual=true;m_aiTopTimer.start(0);emit aiStatusChanged();
+}
 QString AppController::aiDatabaseStatus() const { return m_aiService->status(); }
 QString AppController::aiFilterStats() const {
   return QStringLiteral("Уникальных кандидатов в текущем окне (до 20000): %1; совпадений: %2\nПропусков: %3; подтверждённых дизлайков: %4; ошибок: %5; ожидают ответа: %6")
@@ -1688,10 +1799,56 @@ float AppController::volume() const {
   return m_playerService->volume();
 }
 
+void AppController::toggleVolumeSilence() { m_playerService->toggleVolumeSilence(); }
+
 void AppController::setVolume(float volume) {
   m_playerService->setVolume(volume);
 }
 
 void AppController::loadGenres() {
   m_genreController->loadGenres();
+}
+void AppController::setMiniMeterWindow(QWindow *window, bool enabled) {
+  if (m_meterWindow.data() != window) {
+    if (m_meterWindow) m_meterWindow->removeEventFilter(this);
+    disconnect(m_meterWindowDestroyed);
+    m_meterWindow=window;
+    if (window) {
+      window->installEventFilter(this);
+      m_meterWindowDestroyed=connect(window,&QObject::destroyed,this,[this]{
+        m_meterWindow=nullptr; m_miniMeterRequested=false; updateMiniMeterRendering();
+      });
+    }
+  }
+  m_miniMeterRequested=enabled && window;
+  updateMiniMeterRendering();
+}
+void AppController::updateMiniMeterRendering() {
+  const bool active=m_miniMeterRequested && m_meterWindow && m_meterWindow->isVisible()
+      && m_meterWindow->visibility()!=QWindow::Minimized && m_meterWindow->isExposed();
+  if (active==m_miniMeterRendering) return;
+  m_miniMeterRendering=active;
+  m_playerService->setMeterEnabled(active);
+  emit miniMeterRenderingChanged();
+}
+bool AppController::eventFilter(QObject *watched,QEvent *event) {
+  if (watched==m_meterWindow.data()) {
+    if (event->type()==QEvent::Hide || event->type()==QEvent::PlatformSurface) {
+      if (event->type()==QEvent::Hide || static_cast<QPlatformSurfaceEvent*>(event)->surfaceEventType()==QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) {
+        if (m_miniMeterRendering) {
+          m_miniMeterRendering=false; m_playerService->setMeterEnabled(false); emit miniMeterRenderingChanged();
+        }
+      }
+    }
+    if (event->type()==QEvent::Expose || event->type()==QEvent::Show || event->type()==QEvent::WindowStateChange)
+      QMetaObject::invokeMethod(this,[this]{updateMiniMeterRendering();},Qt::QueuedConnection);
+  }
+  return QObject::eventFilter(watched,event);
+}
+QVariantList AppController::miniMeterLevels() const { return m_playerService->meterLevels(); }
+bool AppController::miniMeterMixEstimated() const { return m_playerService->meterMixEstimated(); }
+
+QRect AppController::miniWindowWorkArea(QWindow *window) const {
+  auto *screen=window ? window->screen() : QGuiApplication::primaryScreen();
+  return screen ? screen->availableGeometry() : QRect{};
 }

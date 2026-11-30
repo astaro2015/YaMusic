@@ -28,5 +28,10 @@ int main(){
  assert(!reportedWasapiFormat(40,44100,2,32,24.5,1,44100,2,24,"integer"));
  assert(!reportedWasapiFormat(40,44100,2,32,32,3,44100,2,24,"integer"));
  assert(reportedWasapiFormat(40,44100,2,32,32,3,44100,2,32,"float"));
+ for(bool running:{false,true})for(bool exact:{false,true})for(bool progressed:{false,true})for(bool underrun:{false,true})
+    assert(Protocol::bitPerfectCandidate(running,exact,progressed,underrun)==(running&&exact&&progressed&&!underrun));
+ for(bool hardware:{false,true})for(bool muted:{false,true})for(float level:{0.f,0.25f,1.f,-1.f,2.f})
+    assert(Protocol::nativeVolumeAllowed(hardware,level,muted)==(!muted&&level>=0&&level<=1&&(hardware||level==1.f)));
+ assert(!Protocol::nativeVolumeAllowed(true,NAN,false));
  std::cout<<"Exclusive options and WAVEFORMAT validation PASS\n";
 }

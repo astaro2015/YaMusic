@@ -130,6 +130,41 @@ Item {
                     onClicked: if (enabled) root.controller.themeController.setDarkTheme(checked)
                 }
 
+                Text {
+                    width: parent.width; text: qsTr("Оформление малого проигрывателя")
+                    color: AppTheme.textPrimary; font.bold: true
+                }
+                ModernComboBox {
+                    objectName: "miniThemeSelector"
+                    width: parent.width
+                    enabled: !!(root.controller && root.controller.themeController && typeof root.controller.themeController.setMiniTheme === "function")
+                    model: [qsTr("Винил — общая тема"), qsTr("Винил — светлый"), qsTr("Винил — тёмный"), qsTr("Аккуфейз"), qsTr("Ямаха"), qsTr("Макинтош"), qsTr("Маранц")]
+                    currentIndex: enabled ? root.controller.themeController.miniTheme : 0
+                    onActivated: function(index) { if (enabled) root.controller.themeController.setMiniTheme(index) }
+                }
+                Text {
+                    width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 12
+                    color: AppTheme.textSecondary
+                    text: qsTr("Независимо от основной темы. Стрелочные варианты показывают уровень PCM в dBFS, а не мощность усилителя. При недоступности данных стрелки не имитируют сигнал.")
+                }
+
+                Text {
+                    width: parent.width; text: qsTr("Режим стрелочных индикаторов")
+                    color: AppTheme.textPrimary; font.bold: true
+                }
+                ModernComboBox {
+                    objectName: "miniMeterModeSelector"
+                    width: parent.width
+                    enabled: !!(root.controller && root.controller.themeController && typeof root.controller.themeController.setMiniMeterMode === "function")
+                    model: [qsTr("RMS — динамичный"), qsTr("Peak — пиковый"), qsTr("VU — инерционный RMS")]
+                    currentIndex: enabled ? root.controller.themeController.miniMeterMode : 0
+                    onActivated: function(index) { if (enabled) root.controller.themeController.setMiniMeterMode(index) }
+                }
+                Text {
+                    width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 12
+                    color: AppTheme.textSecondary
+                    text: qsTr("RMS: средняя энергия, 80 мс. Peak: максимум блока с плавным спадом. VU: более спокойный RMS, 300 мс; не калиброванный аналоговый VU. Измерение только при видимых стрелках, без изменения PCM.")
+                }
                 Rectangle {
                     width: parent.width
                     height: 1
@@ -214,7 +249,7 @@ Item {
                 }
                 Text {
                     width: parent.width
-                    text: root.playbackSettings ? root.playbackSettings.audioOutputStatus : ""
+                    text: root.playbackSettings ? root.playbackSettings.audioOutputStatus + "\n" + (root.playbackSettings.volumeControlStatus || "") + "\n" + (root.playbackSettings.bitPerfectStatus || "") : ""
                     color: AppTheme.textSecondary
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
@@ -271,8 +306,8 @@ Item {
                 Text {
                     width: parent.width
                     text: root.playbackSettings && root.playbackSettings.nativeOutput
-                        ? qsTr("Прямой вывод: частота трека, без ресемплинга, нормализации и Crossfade. Bit-perfect до ЦАП требует проверки. Установите громкость 100% и отрегулируйте уровень на ЦАП. Смена устройства останавливает трек. Нет автоматического перехода в Shared.")
-                        : qsTr("Системный вывод Qt (Windows Shared). В списке также показаны обнаруженные WASAPI Exclusive и ASIO устройства. Прямой режим требует 100% громкости. Перед выбором уменьшите уровень усилителя/ЦАП.")
+                        ? qsTr("Прямой вывод: частота трека, без ресемплинга, нормализации и Crossfade. Bit-perfect до ЦАП требует проверки. Если аппаратная регулировка через Windows не подтверждена, установите громкость 100% и регулируйте уровень на ЦАП. Смена устройства останавливает трек. Нет автоматического перехода в Shared.")
+                        : qsTr("Системный вывод Qt (Windows Shared). В списке также показаны обнаруженные WASAPI Exclusive и ASIO устройства. Прямой режим без аппаратного регулятора требует 100% громкости. Перед выбором уменьшите уровень усилителя/ЦАП.")
                     color: AppTheme.textSecondary
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
@@ -387,12 +422,19 @@ Item {
                 }
                 Text {
                     width: parent.width
-                    text: "В режиме Lossless перед каждым таким треком звучит предупреждение. При выключенной настройке воспроизводится только FLAC."
+                    text: "Если переход на MP3 отключён, в режиме Lossless воспроизводится только FLAC. Звуковое предупреждение настраивается отдельно."
                     wrapMode: Text.Wrap
                     font.pixelSize: 11
                     color: AppTheme.textSecondary
                 }
 
+                ModernCheckBox {
+                    width: parent.width
+                    text: "Звуковое предупреждение перед MP3 (А-HA)"
+                    enabled: !!root.controller && !!root.controller.audioQualityController && root.controller.audioQualityController.mp3FallbackEnabled
+                    checked: !!root.controller && !!root.controller.audioQualityController && root.controller.audioQualityController.mp3WarningEnabled
+                    onClicked: if (enabled) root.controller.audioQualityController.mp3WarningEnabled = checked
+                }
                 ModernCheckBox {
                     width: parent.width
                     text: qsTr("Нормализация громкости")
@@ -695,6 +737,60 @@ Item {
                     color: AppTheme.textSecondary
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
+                }
+                ModernCheckBox {
+                    width: parent.width
+                    text: "Сверять исполнителей текущего трека с iimuzyka.top"
+                    enabled: !!root.controller
+                    checked: enabled && root.controller.aiTopAutoEnabled === true
+                    onClicked: if (enabled) root.controller.aiTopAutoEnabled = checked
+                }
+                ModernCheckBox {
+                    width: parent.width
+                    text: "Заранее проверять ближайший предзагружаемый трек"
+                    enabled: !!root.controller && root.controller.aiTopAutoEnabled === true && root.controller.aiTopPrefetchEnabled !== undefined
+                    checked: !!root.controller && root.controller.aiTopPrefetchEnabled === true
+                    onClicked: if (enabled) root.controller.aiTopPrefetchEnabled = checked
+                }
+                Text {
+                    width: parent.width
+                    color: AppTheme.textSecondary
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: "Дополнительная диагностическая сверка: передаются только публичные ID онлайн-исполнителей (до 16). Не отправляет дизлайки и не блокирует треки. Предварительная сверка (отдельная галочка) — до 4 исполнителей ближайшего трека из окна аудиопредзагрузки. Подтверждённые совпадения сохраняются на диске на 24 часа."
+                }
+                Text {
+                    width: parent.width
+                    color: AppTheme.textSecondary
+                    wrapMode: Text.WrapAnywhere
+                    textFormat: Text.PlainText
+                    text: root.controller && root.controller.aiTopStatus !== undefined ? root.controller.aiTopStatus : ""
+                }
+                Text {
+                    width: parent.width
+                    color: AppTheme.textSecondary
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: root.controller && root.controller.aiTopCacheStatus !== undefined ? root.controller.aiTopCacheStatus : ""
+                }
+                Flow {
+                    width: parent.width
+                    spacing: 6
+                    ModernButton {
+                        text: "Очистить кэш iimuzyka.top"
+                        enabled: !!root.controller && typeof root.controller.clearAiTopCache === "function"
+                        onClicked: if (enabled) root.controller.clearAiTopCache()
+                    }
+                    ModernButton {
+                        text: "Проверить исполнителей"
+                        enabled: !!root.controller && !root.controller.currentTrackLocal && root.controller.currentTrackArtists && root.controller.currentTrackArtists.length > 0
+                        onClicked: if (enabled) root.controller.checkAiTopArtist()
+                    }
+                    ModernButton {
+                        text: "Открыть карточку первого исполнителя"
+                        enabled: !!root.controller && !root.controller.currentTrackLocal && /^[1-9][0-9]{0,19}$/.test(root.controller.currentTrackArtistId)
+                        onClicked: if (enabled) Qt.openUrlExternally("https://iimuzyka.top/" + root.controller.currentTrackArtistId)
+                    }
                 }
                 ModernButton {
                     text: "Обновить базу AI"

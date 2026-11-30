@@ -2,6 +2,12 @@
 #include <cmath>
 #include <string_view>
 namespace NativeAudio::Protocol {
+[[nodiscard]] inline bool bitPerfectCandidate(bool running,bool exactFormat,bool progressed,bool underrun) noexcept {
+    return running && exactFormat && progressed && !underrun;
+}
+[[nodiscard]] inline bool nativeVolumeAllowed(bool hardware,float volume,bool muted) noexcept {
+    return !muted && std::isfinite(volume) && volume>=0 && volume<=1 && (hardware || volume==1.0f);
+}
 [[nodiscard]] inline bool integer(double n, double lo, double hi) noexcept {
     return std::isfinite(n) && n >= lo && n <= hi && std::floor(n) == n;
 }

@@ -197,6 +197,12 @@ int Preloader::readyCount() const {
   return ready;
 }
 
+Track Preloader::firstUpcomingForAi() const {
+  if(!m_enabled||m_destroying||!m_cache->enabled())return {};
+  const auto tracks=wantedTracks();
+  return tracks.isEmpty()?Track{}:tracks.first();
+}
+
 bool Preloader::wanted(const QString &trackId) const {
   if (trackId.isEmpty()) return false;
 

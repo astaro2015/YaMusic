@@ -82,6 +82,10 @@ Item {
 
     // Бейджи текущего трека: AI и «Без цензуры». Ревизии пересчитывают
     // привязку после загрузки списков.
+    readonly property bool currentTopMatch: root.hasTrack && !root.currentTrackAi && root.controller.aiTopMatched === true
+    readonly property bool currentBitPerfect: root.hasTrack && root.playing &&
+        !!root.controller.playbackSettingsController && root.controller.playbackSettingsController.bitPerfectCandidate === true
+
     readonly property bool currentTrackAi: {
         if (!root.hasController) {
             return false
@@ -379,8 +383,26 @@ Item {
                 Row {
                     anchors.horizontalCenter: parent.horizontalCenter
 
-                    visible: root.currentTrackAi || root.currentTrackUncensored
+                    visible: root.currentTrackAi || root.currentTrackUncensored || root.currentBitPerfect || root.currentTopMatch
                     spacing: 6
+
+                    Badge {
+                        visible: root.currentTopMatch
+                        text: "AI?"
+                        badgeColor: AppTheme.warning
+                        ToolTip.visible: topHover.hovered
+                        ToolTip.text: qsTr("iimuzyka.top: совпадение карточки одного из исполнителей; не доказательство генерации трека, не блокирует")
+                        HoverHandler { id: topHover }
+                    }
+                    Badge {
+                        objectName: "bitPerfectBadge"
+                        visible: root.currentBitPerfect
+                        text: "BP*"
+                        badgeColor: AppTheme.info
+                        ToolTip.visible: bpHover.hovered
+                        ToolTip.text: qsTr("Bit-perfect: целочисленный прямой тракт, формат WASAPI подтверждён, пропуски не обнаружены. Физический выход ЦАП не измерен.")
+                        HoverHandler { id: bpHover }
+                    }
 
                     Badge {
                         visible: root.currentTrackAi

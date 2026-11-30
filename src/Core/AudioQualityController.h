@@ -14,6 +14,8 @@ class AudioQualityController : public QObject {
   Q_PROPERTY(QString quality READ quality WRITE setQuality NOTIFY qualityChanged)
   Q_PROPERTY(bool mp3FallbackEnabled READ mp3FallbackEnabled WRITE setMp3FallbackEnabled NOTIFY mp3FallbackChanged)
 
+  Q_PROPERTY(bool mp3WarningEnabled READ mp3WarningEnabled WRITE setMp3WarningEnabled NOTIFY mp3WarningChanged)
+
   // Включает подмену цензурной версии трека на нецензурную
   // (по базе FckCensorData), если для трека нет явного исключения.
   Q_PROPERTY(bool censorBypass READ censorBypass WRITE setCensorBypass NOTIFY censorPreferencesChanged)
@@ -28,6 +30,8 @@ public:
   bool mp3FallbackEnabled() const { return m_mp3FallbackEnabled; }
   void setMp3FallbackEnabled(bool enabled);
 
+  bool mp3WarningEnabled() const { return m_mp3WarningEnabled; }
+  void setMp3WarningEnabled(bool enabled);
   bool censorBypass() const;
 
   Q_INVOKABLE void setCensorBypass(bool enabled);
@@ -43,6 +47,7 @@ public:
 signals:
   void qualityChanged();
   void mp3FallbackChanged();
+  void mp3WarningChanged();
 
   void censorPreferencesChanged();
 
@@ -50,5 +55,6 @@ private:
   QString m_quality = "high";
   bool m_censorBypass = false;
   bool m_mp3FallbackEnabled = false;
+  bool m_mp3WarningEnabled = true;
   QHash<QString, bool> m_preferOriginal;
 };

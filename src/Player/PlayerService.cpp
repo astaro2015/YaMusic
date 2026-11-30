@@ -1,4 +1,10 @@
 #include "PlayerService.h"
+#include "../NativeAudio/LevelMeter.h"
+#include <QAudioBuffer>
+#include <QAudioFormat>
+#include <QSettings>
+#include <QUuid>
+#include <QCryptographicHash>
 #include "CrossfadeCurve.h"
 #include "../NativeAudio/NativeProtocol.h"
 #include "../Core/AudioBufferBudget.h"
@@ -49,10 +55,35 @@ void logNative(QString event){
 
 using NativePhase = NativeAudio::Phase;
 
-PlayerService::PlayerService(QObject *parent, bool discoverNative)
-    : QObject(parent), m_discoverNative(discoverNative), m_player(this), m_audioOutput(this), m_secondPlayer(this),
+PlayerService::PlayerService(QObject *parent, bool discoverNative, bool persistVolume)
+    : QObject(parent), m_discoverNative(discoverNative), m_persistVolume(persistVolume || discoverNative), m_player(this), m_audioOutput(this), m_secondPlayer(this),
       m_secondOutput(this) {
-  m_audioOutput.setVolume(1.0f);
+  if(m_persistVolume) {
+    bool ok=false;const float saved=QSettings().value("playback/sharedVolume",1.0).toFloat(&ok);
+    if(ok && std::isfinite(saved) && saved>=0 && saved<=1)m_volume=saved;
+    m_lastAudibleVolume=m_volume>0?m_volume:0.25f;
+  }
+  { // Wire the isolated volume process; no child is launched unless discovery enables it.
+    m_endpointVolumeTimer.setInterval(1000);
+    connect(&m_endpointVolumeTimer,&QTimer::timeout,this,&PlayerService::pollEndpointVolume);
+    m_endpointVolumeDeadline.setSingleShot(true);
+    connect(&m_endpointVolumeDeadline,&QTimer::timeout,this,&PlayerService::failEndpointVolume);
+    m_endpointVolumeWriteTimer.setSingleShot(true);m_endpointVolumeWriteTimer.setInterval(40);
+    connect(&m_endpointVolumeWriteTimer,&QTimer::timeout,this,&PlayerService::flushEndpointVolumeWrite);
+    m_endpointVolumeProcess.setStandardErrorFile(QProcess::nullDevice());
+    connect(&m_endpointVolumeProcess,&QProcess::readyReadStandardOutput,this,&PlayerService::readEndpointVolumeReply);
+    connect(&m_endpointVolumeProcess,&QProcess::started,this,[this]{if(m_endpointVolumeRetiring||m_endpointVolumeFailed)m_endpointVolumeProcess.kill();});
+    connect(&m_endpointVolumeProcess,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){
+      if(e==QProcess::FailedToStart && m_endpointVolumeRetiring){m_endpointVolumeRetiring=false;QMetaObject::invokeMethod(this,[this]{startEndpointVolumeProcess();},Qt::QueuedConnection);}
+      else if(!m_endpointVolumeRetiring)failEndpointVolume();
+    });
+    connect(&m_endpointVolumeProcess,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this](int,QProcess::ExitStatus){
+      if(m_endpointVolumeRetiring){m_endpointVolumeRetiring=false;QMetaObject::invokeMethod(this,[this]{startEndpointVolumeProcess();},Qt::QueuedConnection);return;}
+      if(!m_endpointVolumeFailed)failEndpointVolume();
+    });
+  }
+  m_firstExpectedVolume=m_volume;
+  m_audioOutput.setVolume(m_volume);
   m_audioOutput.setMuted(false);
   m_player.setAudioOutput(&m_audioOutput);
 
@@ -60,6 +91,10 @@ PlayerService::PlayerService(QObject *parent, bool discoverNative)
   m_secondOutput.setVolume(0.0f);
   m_secondOutput.setMuted(true);
   m_secondPlayer.setAudioOutput(&m_secondOutput);
+  connect(&m_firstMeter,&QAudioBufferOutput::audioBufferReceived,this,[this](const QAudioBuffer &b){receiveMeter(b,false);});
+  connect(&m_secondMeter,&QAudioBufferOutput::audioBufferReceived,this,[this](const QAudioBuffer &b){receiveMeter(b,true);});
+  connect(&m_player,&QMediaPlayer::sourceChanged,this,[this]{m_sharedMeters[0].reset();});
+  connect(&m_secondPlayer,&QMediaPlayer::sourceChanged,this,[this]{m_sharedMeters[1].reset();});
 
   connect(&m_mediaDevices, &QMediaDevices::audioOutputsChanged,
           this, &PlayerService::refreshAudioOutputs);
@@ -70,6 +105,7 @@ PlayerService::PlayerService(QObject *parent, bool discoverNative)
   m_nativeProcess.setCreateProcessArgumentsModifier(hideConsole);
   m_nativeDiscovery.setCreateProcessArgumentsModifier(hideConsole);
   m_toneProcess.setCreateProcessArgumentsModifier(hideConsole);
+  m_endpointVolumeProcess.setCreateProcessArgumentsModifier(hideConsole);
 #endif
   m_toneDeadline.setSingleShot(true);
   connect(&m_toneDeadline,&QTimer::timeout,this,[this](){
@@ -147,7 +183,7 @@ PlayerService::PlayerService(QObject *parent, bool discoverNative)
     }
   });
   connect(&m_nativeDiscovery,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){
-    if(e==QProcess::FailedToStart){m_nativeDiscoveryWatchdog.stop();m_discoveryStatus=tr("Модуль прямого вывода недоступен");emit audioOutputsChanged();}
+    if(e==QProcess::FailedToStart){m_nativeDiscoveryWatchdog.stop();m_nativeOutputs.clear();m_discoveryStatus=tr("Модуль прямого вывода недоступен");refreshEndpointVolume();emit audioOutputsChanged();}
   });
   connect(&m_nativeDiscovery,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this](int code,QProcess::ExitStatus status){
     m_nativeDiscoveryWatchdog.stop();
@@ -166,6 +202,7 @@ PlayerService::PlayerService(QObject *parent, bool discoverNative)
         m_discoveryStatus+=tr("Одноимённые устройства скрыты: драйвер не предоставляет устойчивый идентификатор");
       }
     }else m_discoveryStatus=tr("Не удалось перечислить WASAPI/ASIO устройства");
+    refreshEndpointVolume();
     emit audioOutputsChanged();
   });
   refreshAudioOutputs();
@@ -323,7 +360,7 @@ QString PlayerService::selectedOutputId() const {
 }
 
 QString PlayerService::outputStatus() const {
-  if(nativeOutput()) return m_nativeStatus.isEmpty()?tr("Прямой вывод: без DSP, громкость 100%. %1").arg(m_discoveryStatus):m_nativeStatus;
+  if(nativeOutput()) return m_nativeStatus.isEmpty()?tr("Прямой вывод: без DSP. %1. %2").arg(volumeControlStatus(),m_discoveryStatus):m_nativeStatus;
   if(!m_discoveryStatus.isEmpty() && m_effectiveAudioDevice.isNull())return m_discoveryStatus;
   if (m_effectiveAudioDevice.isNull()) return tr("Нет доступного аудиовыхода");
   const QString name = m_effectiveAudioDevice.description();
@@ -341,8 +378,17 @@ void PlayerService::setPreferredOutputId(const QString &id) {
   // Also stop when used without PlaybackController (tests/standalone).
   if((wasNative||willNative)&&(m_hasSource||m_nativePhase!=NativePhase::Idle)) stop();
   m_preferredOutputId = id;
+  updateMeterOutputs();
+  resetEndpointVolume();
+  if(m_persistVolume) {
+    bool ok=false;const float shared=QSettings().value("playback/sharedVolume",1.0).toFloat(&ok);
+    m_volume=willNative?1.0f:ok&&std::isfinite(shared)&&shared>=0&&shared<=1?shared:1.0f;
+    m_lastAudibleVolume=m_volume>0?m_volume:0.25f;
+    applyVolume();emit volumeChanged();
+  }
   m_nativeStatus.clear();
   refreshAudioOutputs();
+  if(m_nativeDiscovery.state()==QProcess::NotRunning)refreshEndpointVolume();
   if(wasNative!=willNative){emit crossfadeSettingsChanged();emit normalizationChanged();}
   emit audioRouteChanged();
 }
@@ -383,6 +429,71 @@ QMediaPlayer &PlayerService::idlePlayer() {
 
 QAudioOutput &PlayerService::idleOutput() {
   return m_secondVoiceActive ? m_audioOutput : m_secondOutput;
+}
+
+void PlayerService::setMeterEnabled(bool enabled){
+  if(m_meterEnabled==enabled)return;
+  m_meterEnabled=enabled;m_meterClock.invalidate();resetSharedMeters();
+  updateNativeMeterEvents();
+  updateMeterOutputs();
+}
+void PlayerService::setMeterMode(int mode){
+  if(!AudioMeter::validMode(mode) || mode==m_meterMode)return;
+  m_meterMode=mode;m_meterClock.invalidate();resetSharedMeters();
+  updateNativeMeterEvents();
+}
+void PlayerService::updateNativeMeterEvents(){
+#ifdef Q_OS_WIN
+  // Clear the old mode first. A transient gap disables measurement safely.
+  for(auto event:m_meterEvents)if(event)ResetEvent(event);
+  if(m_meterEnabled && m_meterEvents[m_meterMode])SetEvent(m_meterEvents[m_meterMode]);
+#endif
+}
+void PlayerService::updateMeterOutputs(){
+  const bool sharedMeter=m_meterEnabled && !nativeOutput();
+  m_player.setAudioBufferOutput(sharedMeter?&m_firstMeter:nullptr);
+  m_secondPlayer.setAudioBufferOutput(sharedMeter?&m_secondMeter:nullptr);
+}
+void PlayerService::resetSharedMeters(){
+  for(auto &voice:m_sharedMeters)voice.reset();
+}
+void PlayerService::receiveMeter(const QAudioBuffer &buffer,bool second){
+  if(!m_meterEnabled || nativeOutput() || (!m_fading && second!=m_secondVoiceActive))return;
+  auto &voice=m_sharedMeters[second?1:0];
+  const auto &player=second?m_secondPlayer:m_player;
+  if(player.playbackState()!=QMediaPlayer::PlayingState || !buffer.isValid() || buffer.byteCount()<=0){voice.reset();return;}
+  const auto format=buffer.format();AudioMeter::Format kind;
+  switch(format.sampleFormat()){
+    case QAudioFormat::UInt8:kind=AudioMeter::Format::U8;break;
+    case QAudioFormat::Int16:kind=AudioMeter::Format::S16;break;
+    case QAudioFormat::Int32:kind=AudioMeter::Format::S32;break;
+    case QAudioFormat::Float:kind=AudioMeter::Format::F32;break;
+    default:voice.reset();return;
+  }
+  if(format.channelCount()<1 || format.channelCount()>64 || format.sampleRate()<=0){voice.reset();return;}
+  if(!voice.fresh())voice.reset();
+  voice.level=voice.envelope.update(std::span(buffer.constData<unsigned char>(),std::size_t(buffer.byteCount())),unsigned(format.channelCount()),kind,unsigned(format.sampleRate()),static_cast<AudioMeter::Mode>(m_meterMode));
+  voice.clock.start();
+}
+QVariantList PlayerService::meterLevels() const {
+  if(!m_meterEnabled || !isPlaying())return {};
+  if(nativeOutput()){
+    if(!m_meterClock.isValid() || m_meterClock.elapsed()>750)return {};
+    return {double(m_meterLeft),double(m_meterRight)};
+  }
+  const auto &active=m_sharedMeters[m_secondVoiceActive?1:0];
+  if(!m_fading){
+    if(!active.fresh())return {};
+    return {double(active.level.left),double(active.level.right)};
+  }
+  const auto &first=m_sharedMeters[0], &second=m_sharedMeters[1];
+  const bool a=first.fresh() && m_player.playbackState()==QMediaPlayer::PlayingState;
+  const bool b=second.fresh() && m_secondPlayer.playbackState()==QMediaPlayer::PlayingState;
+  if(!a && !b)return {};
+  // Estimate before master volume; use the same overlap/normalization gains
+  // as applyVolume(). Separate decoder clocks prevent exact phase summation.
+  const auto mixed=AudioMeter::estimateOverlap(a?first.level:AudioMeter::Peaks{},b?second.level:AudioMeter::Peaks{},m_firstMeterGain,m_secondMeterGain,static_cast<AudioMeter::Mode>(m_meterMode));
+  return {double(mixed.left),double(mixed.right)};
 }
 
 bool PlayerService::isPlaying() const {
@@ -441,7 +552,7 @@ void PlayerService::setCrossfadeMs(int milliseconds) {
 void PlayerService::play() {
   if(nativeOutput()){
     if(m_nativePhase==NativePhase::PausedStaging){
-      if(m_volume==1.0f&&!m_muted)m_nativePhase=NativeAudio::resumeStaging(m_nativePhase);
+      if(nativeVolumeAllowed())m_nativePhase=NativeAudio::resumeStaging(m_nativePhase);
       return;
     }
     if(!NativeAudio::preparing(m_nativePhase)&&!NativeAudio::acceptsEvents(m_nativePhase)&&!m_nativePath.isEmpty())requestNativeStart();
@@ -508,6 +619,7 @@ void PlayerService::playUrlFading(const QString &url) {
   // Входящий становится активным до play(): его сигналы должны быть
   // слышны, а сигналы уходящего — уже нет.
   m_fadeFromSecond = m_secondVoiceActive;
+  m_sharedMeters[incomingIsSecond?1:0].reset();
   m_secondVoiceActive = incomingIsSecond;
   resetListeningProgress();
   m_hasSource = true;
@@ -544,6 +656,7 @@ void PlayerService::playDeviceFading(QIODevice *device) {
   emit currentUrlChanged();
 
   m_fadeFromSecond = m_secondVoiceActive;
+  m_sharedMeters[incomingIsSecond?1:0].reset();
   m_secondVoiceActive = incomingIsSecond;
   resetListeningProgress();
   m_hasSource = true;
@@ -567,6 +680,7 @@ void PlayerService::resetListeningProgress() {
 }
 
 void PlayerService::playOnActiveVoice(const QString &url, QIODevice *device) {
+  m_meterClock.invalidate();resetSharedMeters();
   resetListeningProgress();
   m_hasSource = false;
   QMediaPlayer &player = activePlayer();
@@ -616,6 +730,7 @@ void PlayerService::setTrackDuration(qint64 durationMs) {
 }
 
 void PlayerService::pause() {
+  m_meterClock.invalidate();resetSharedMeters();
   if(nativeOutput()) {
     const auto next=NativeAudio::pausePhase(m_nativePhase);
     // Keep an in-progress local write alive while paused. Stop/Next still cancel it.
@@ -662,6 +777,7 @@ void PlayerService::togglePlayback() {
 }
 
 void PlayerService::seek(qint64 position) {
+  m_meterClock.invalidate();resetSharedMeters();
   if(nativeOutput()) {
     if(m_nativePath.isEmpty())return;
     const bool playing=NativeAudio::preparing(m_nativePhase)||m_nativePhase==NativePhase::Running;
@@ -692,10 +808,130 @@ void PlayerService::seek(qint64 position) {
   }
 }
 
+QString PlayerService::selectedEndpointId() const {
+  if(!wasapiExclusiveOutput())return {};
+  for(const auto &item:m_nativeOutputs){const auto row=item.toMap();if(row.value("id").toString()==m_preferredOutputId)return row.value("endpointId").toString();}
+  return {};
+}
+QString PlayerService::endpointVolumeKey() const {
+  return QStringLiteral("playback/endpointVolume/")+QString::fromLatin1(QCryptographicHash::hash(m_volumeEndpoint.toUtf8(),QCryptographicHash::Sha256).toHex());
+}
+QString PlayerService::bitPerfectStatus() const {
+  const auto limitation=tr("Физический выход ЦАП не измерен.");
+  if(!nativeOutput())return tr("BP*: Shared — формат физического вывода не подтверждён.");
+  if(!wasapiExclusiveOutput())return tr("BP*: ASIO — проверка фактического формата пока не реализована.");
+  if(m_nativePhase!=NativePhase::Running)return tr("BP*: нет активного прямого потока.");
+  if(m_nativeHadUnderrun)return tr("BP*: зарегистрированы пропуски буфера или события underflow.");
+  if(!m_nativeExactCandidate)return tr("BP*: целочисленный Lossless или точный формат WASAPI не подтверждён.");
+  if(!m_nativeProgressConfirmed)return tr("BP*: ожидается подтверждение продвижения потока.");
+  return tr("BP*: целочисленный прямой тракт, формат WASAPI подтверждён; пропуски не обнаружены. ")+limitation;
+}
+QString PlayerService::volumeControlStatus() const {
+  if(!nativeOutput())return tr("Программная громкость YaMusic (Shared)");
+  if(hardwareVolumeAvailable()){
+    QString text=tr("Громкость устройства Windows (аппаратная по данным драйвера); PCM не ослабляется программой");
+    if(m_endpointMuted.has_value())text+=*m_endpointMuted?tr("; аппаратный Mute включён"):tr("; аппаратный Mute выключен");
+    else text+=tr("; аппаратный Mute не подтверждён");
+    return text;
+  }
+  if(m_endpointVolumeBusy && !m_hardwareVolume)return tr("Проверка аппаратной громкости устройства…");
+  return tr("Прямой вывод: аппаратная регулировка не подтверждена; требуется 100%");
+}
+void PlayerService::saveVolume() {
+  if(!m_persistVolume)return;
+  if(!nativeOutput())QSettings().setValue("playback/sharedVolume",m_volume);
+  else if(hardwareVolumeAvailable()&&!m_volumeEndpoint.isEmpty())QSettings().setValue(endpointVolumeKey(),m_volume);
+}
+void PlayerService::resetEndpointVolume() {
+  m_endpointVolumeTimer.stop();m_endpointVolumeDeadline.stop();m_endpointVolumeWriteTimer.stop();
+  m_pendingEndpointVolume.reset();m_inFlightEndpointVolume.reset();m_endpointMuted.reset();m_endpointVolumeReply.clear();
+  m_endpointVolumeBusy=false;m_hardwareVolume=false;m_endpointVolumeFailed=false;m_volumeEndpoint.clear();
+  if(m_endpointVolumeProcess.state()!=QProcess::NotRunning){m_endpointVolumeRetiring=true;m_endpointVolumeProcess.kill();}
+  else m_endpointVolumeRetiring=false;
+}
+void PlayerService::refreshEndpointVolume() {
+  if(!m_discoverNative)return;
+  const QString id=selectedEndpointId();
+  if(id==m_volumeEndpoint && (m_hardwareVolume || m_endpointVolumeBusy || m_endpointVolumeRetiring))return;
+  const bool lostHardware=m_hardwareVolume;
+  resetEndpointVolume();m_volumeEndpoint=id;
+  if(lostHardware && (m_nativePhase==NativePhase::Running||NativeAudio::preparing(m_nativePhase)))pause();
+  if(!m_endpointVolumeRetiring)startEndpointVolumeProcess();
+  if(lostHardware)emit audioOutputsChanged();
+}
+void PlayerService::startEndpointVolumeProcess() {
+  if(m_volumeEndpoint.isEmpty() || m_volumeEndpoint!=selectedEndpointId() || m_endpointVolumeProcess.state()!=QProcess::NotRunning)return;
+  const auto helper=nativeHelperPath();
+  if(helper.isEmpty()||!QFileInfo(helper).isFile())return;
+  QStringList args{"--endpoint-volume",m_volumeEndpoint};
+  bool ok=false;const float saved=QSettings().value(endpointVolumeKey()).toFloat(&ok);
+  if(ok && std::isfinite(saved) && saved>=0 && saved<=1)args<<QString::number(double(saved),'g',9);
+  m_volumeProcessEndpoint=m_volumeEndpoint;m_endpointVolumeReply.clear();m_endpointVolumeFailed=false;m_endpointVolumeBusy=true;
+  m_endpointVolumeDeadline.start(5000);
+  m_endpointVolumeProcess.start(helper,args);
+}
+void PlayerService::failEndpointVolume() {
+  if(m_endpointVolumeRetiring || m_endpointVolumeFailed)return;
+  m_endpointVolumeFailed=true;
+  const bool lost=m_hardwareVolume;
+  m_endpointVolumeDeadline.stop();m_endpointVolumeTimer.stop();m_endpointVolumeWriteTimer.stop();
+  m_endpointVolumeBusy=false;m_hardwareVolume=false;m_endpointMuted.reset();m_pendingEndpointVolume.reset();m_inFlightEndpointVolume.reset();m_endpointVolumeReply.clear();
+  if(m_endpointVolumeProcess.state()!=QProcess::NotRunning)m_endpointVolumeProcess.kill();
+  if(lost && nativeOutput() && (m_nativePhase==NativePhase::Running||NativeAudio::preparing(m_nativePhase)))pause();
+  emit audioOutputsChanged();emit volumeChanged();
+}
+void PlayerService::readEndpointVolumeReply() {
+  if(m_endpointVolumeRetiring || m_endpointVolumeFailed)return;
+  if(!m_endpointVolumeBusy || !ProcessReadLimits::append(m_endpointVolumeProcess,QProcess::StandardOutput,m_endpointVolumeReply,1024)){failEndpointVolume();return;}
+  const auto end=m_endpointVolumeReply.indexOf('\n');if(end<0)return;
+  if(end!=m_endpointVolumeReply.size()-1 || m_volumeProcessEndpoint!=m_volumeEndpoint || m_volumeEndpoint!=selectedEndpointId()){failEndpointVolume();return;}
+  const auto doc=QJsonDocument::fromJson(m_endpointVolumeReply.trimmed());m_endpointVolumeReply.clear();
+  const auto obj=doc.object();const auto v=obj.value("volume").toDouble(-1);
+  if(!doc.isObject() || obj.value("event").toString()!="endpoint-volume" || !obj.value("supported").isBool() || !obj.value("supported").toBool() || !std::isfinite(v) || v<0 || v>1 || (obj.contains("muted")&&!obj.value("muted").isBool())){failEndpointVolume();return;}
+  m_endpointVolumeDeadline.stop();m_endpointVolumeBusy=false;m_inFlightEndpointVolume.reset();
+  const auto oldMute=m_endpointMuted;const bool first=!m_hardwareVolume;
+  m_hardwareVolume=true;m_endpointMuted=obj.contains("muted")?std::optional<bool>(obj.value("muted").toBool()):std::nullopt;
+  const bool levelChanged=first || std::abs(float(v)-m_volume)>=0.0001f;
+  if(levelChanged){m_volume=float(v);if(m_volume>0)m_lastAudibleVolume=m_volume;saveVolume();}
+  if(!m_endpointVolumeTimer.isActive())m_endpointVolumeTimer.start();
+  if(m_pendingEndpointVolume && !m_endpointVolumeWriteTimer.isActive())m_endpointVolumeWriteTimer.start();
+  // Publish fully committed state; synchronous UI notifications may change route.
+  if(levelChanged){applyVolume();emit volumeChanged();}
+  if(first || oldMute!=m_endpointMuted)emit audioOutputsChanged();
+}
+void PlayerService::sendEndpointVolumeCommand(const QByteArray &command) {
+  if(m_endpointVolumeBusy || m_endpointVolumeRetiring || m_endpointVolumeFailed || !m_hardwareVolume)return;
+  if(m_volumeProcessEndpoint!=m_volumeEndpoint || m_volumeEndpoint!=selectedEndpointId() || m_endpointVolumeProcess.state()!=QProcess::Running){failEndpointVolume();return;}
+  m_endpointVolumeBusy=true;m_endpointVolumeDeadline.start(5000);
+  if(m_endpointVolumeProcess.write(command)!=command.size())failEndpointVolume();
+}
+void PlayerService::pollEndpointVolume() {
+  if(!m_hardwareVolume)return;
+  if(m_volumeEndpoint!=selectedEndpointId()){refreshEndpointVolume();return;}
+  if(m_pendingEndpointVolume){flushEndpointVolumeWrite();return;}
+  sendEndpointVolumeCommand("read\n");
+}
+void PlayerService::flushEndpointVolumeWrite() {
+  if(!m_pendingEndpointVolume || m_endpointVolumeBusy || !m_hardwareVolume)return;
+  const float requested=*m_pendingEndpointVolume;m_pendingEndpointVolume.reset();m_inFlightEndpointVolume=requested;
+  sendEndpointVolumeCommand(QByteArray("set ")+QByteArray::number(double(requested),'g',9)+'\n');
+}
+void PlayerService::toggleVolumeSilence() {
+  const float current=m_pendingEndpointVolume.value_or(m_inFlightEndpointVolume.value_or(m_volume));
+  setVolume(current>0?0.0f:m_lastAudibleVolume);
+}
 void PlayerService::setVolume(float volume) {
   if(!std::isfinite(volume))return;
-  m_volume = qBound(0.0f, volume, 1.0f);
-  if(nativeOutput() && m_volume<1.0f && (m_nativePhase==NativePhase::Running||NativeAudio::preparing(m_nativePhase)))pause();
+  const float requested=qBound(0.0f, volume, 1.0f);
+  if(hardwareVolumeAvailable()) {
+    m_pendingEndpointVolume=requested;
+    if(!m_endpointVolumeWriteTimer.isActive())m_endpointVolumeWriteTimer.start();
+    return;
+  }
+  m_volume=requested;
+  if(m_volume>0)m_lastAudibleVolume=m_volume;
+  saveVolume();
+  if(nativeOutput() && !nativeVolumeAllowed() && (m_nativePhase==NativePhase::Running||NativeAudio::preparing(m_nativePhase)))pause();
   applyVolume();
   emit volumeChanged();
 }
@@ -738,6 +974,7 @@ void PlayerService::applyVolume() {
     firstFactor = safe.out;
     secondFactor = safe.in;
   }
+  m_firstMeterGain=firstFactor; m_secondMeterGain=secondFactor;
   m_firstExpectedVolume = m_volume * firstFactor;
   m_secondExpectedVolume = m_volume * secondFactor;
   m_audioOutput.setVolume(static_cast<float>(m_firstExpectedVolume));
@@ -792,6 +1029,7 @@ void PlayerService::cancelFade() {
 }
 
 void PlayerService::stopVoice(bool second, bool clearSource) {
+  m_sharedMeters[second?1:0].reset();
   QMediaPlayer &player = second ? m_secondPlayer : m_player;
 
   QScopedValueRollback<bool> detaching(m_detachingSource, clearSource);
@@ -926,6 +1164,10 @@ QString PlayerService::normalizationReport() const {
 // Native routes are opt-in. The helper is an independent process, so a failed
 // vendor driver is killed without blocking Qt's GUI. No automatic shared fallback.
 PlayerService::~PlayerService(){
+  setMeterEnabled(false);
+  m_endpointVolumeProcess.disconnect(this);
+  resetEndpointVolume();
+  if(m_endpointVolumeProcess.state()!=QProcess::NotRunning)m_endpointVolumeProcess.waitForFinished(1000);
   m_nativePhase=NativePhase::Idle;
   m_nativeLaunchTimer.stop();m_nativeWatchdog.stop();m_nativeStageTimer.stop();m_nativePreparationDeadline.stop();m_nativeDiscoveryWatchdog.stop();
   if(m_nativeStaging)m_nativeStaging->cancelled.store(true,std::memory_order_release);
@@ -934,6 +1176,9 @@ PlayerService::~PlayerService(){
   m_nativeProcess.disconnect(this);m_nativeDiscovery.disconnect(this);
   if(m_nativeProcess.state()!=QProcess::NotRunning){m_nativeProcess.kill();m_nativeProcess.waitForFinished(2000);}
   if(m_nativeDiscovery.state()!=QProcess::NotRunning){m_nativeDiscovery.kill();m_nativeDiscovery.waitForFinished(2000);}
+#ifdef Q_OS_WIN
+  for(auto event:m_meterEvents)if(event)CloseHandle(event);
+#endif
 }
 QString PlayerService::nativeHelperPath() const {
 #ifdef Q_OS_WIN
@@ -945,17 +1190,19 @@ QString PlayerService::nativeHelperPath() const {
 void PlayerService::startExclusiveTone(int rate){
   if(toneRunning())return;
   if(!wasapiExclusiveOutput() || !(rate==44100||rate==48000||rate==88200||rate==96000||rate==192000))return;
-  if(m_nativePhase!=NativePhase::Idle || m_hasSource || m_nativeProcess.state()!=QProcess::NotRunning || m_nativeDiscovery.state()!=QProcess::NotRunning){
+  if(m_nativePhase!=NativePhase::Idle || m_hasSource || m_nativeProcess.state()!=QProcess::NotRunning || m_nativeDiscovery.state()!=QProcess::NotRunning || (!m_hardwareVolume && (m_endpointVolumeBusy||m_endpointVolumeRetiring))){
     m_toneStatus=tr("Сначала остановите воспроизведение и дождитесь освобождения устройства");emit toneChanged();return;
   }
   const QString helper=nativeHelperPath();
   if(helper.isEmpty()||!QFileInfo(helper).isFile()){m_toneStatus=tr("Модуль прямого вывода недоступен");emit toneChanged();return;}
+  const QString endpoint=selectedEndpointId();
+  if(endpoint.isEmpty()){m_toneStatus=tr("Не подтверждён идентификатор WASAPI; обновите список устройств");emit toneChanged();return;}
   const QString path=QDir(PortablePaths::root()).filePath("YaMusic-exclusive-tone.log");
   m_toneProcess.setProcessChannelMode(QProcess::MergedChannels);
   m_toneProcess.setStandardOutputFile(path,QIODevice::Truncate);
   m_toneCancelled=false;m_toneStatus=tr("Тест 1 кГц, 5 секунд, уровень −30 dBFS…");
   m_toneDeadline.start(20000);
-  m_toneProcess.start(helper,{"--tone",m_preferredOutputId,QString::number(rate),m_exclusiveOptions.polling?"polling":"event",QString::number(m_exclusiveOptions.pcm),QString::number(m_exclusiveOptions.latency)});
+  m_toneProcess.start(helper,{"--tone",m_preferredOutputId,QString::number(rate),m_exclusiveOptions.polling?"polling":"event",QString::number(m_exclusiveOptions.pcm),QString::number(m_exclusiveOptions.latency),"--endpoint",endpoint});
   emit toneChanged();
 }
 void PlayerService::stopExclusiveTone(){
@@ -980,19 +1227,27 @@ void PlayerService::discoverNativeOutputs(){
 void PlayerService::stopNativeProcess(bool releaseSource){
   if(toneRunning())stopExclusiveTone();
   ++m_nativeGeneration;
-  m_nativePhase=NativePhase::Idle;m_nativeLaunchTimer.stop();m_nativeWatchdog.stop();
+  m_meterClock.invalidate();
+  m_nativePhase=NativePhase::Idle;m_nativeExactCandidate=false;m_nativeProgressConfirmed=false;m_nativeLaunchTimer.stop();m_nativeWatchdog.stop();
   m_nativeStageTimer.stop();m_nativePreparationDeadline.stop();if(m_nativeStaging){m_nativeStaging->cancelled.store(true,std::memory_order_release);m_nativeStaging.reset();}
   m_nativeMessages.clear();
   if(m_nativeProcess.state()!=QProcess::NotRunning)m_nativeProcess.kill();
   m_listeningActive=false;
   if(releaseSource){
-    m_nativePath.clear();m_nativeCueStart=-1;m_nativeCueEnd=-1;m_nativeStatus.clear();m_nativeWarningForSource=false;m_nativeWarningPlayed=false;m_nativeWarningPending=false;
+    m_nativePath.clear();m_nativeCueStart=-1;m_nativeCueEnd=-1;m_nativeStatus.clear();m_nativeWarningForSource=false;m_nativeWarningPlayed=false;m_nativeWarningPending=false;m_nativeWarningSkipFuture=false;
     if(m_nativeTemp)m_nativeRetired.push_back(std::move(m_nativeTemp));
     if(m_nativeProcess.state()==QProcess::NotRunning)m_nativeRetired.clear();
   }
 }
 void PlayerService::nativeFailure(const QString &message){
   stopNativeProcess(false);m_nativePhase=NativePhase::Error;m_nativeStatus=message;logNative("OUTPUT_ERROR "+message);emit audioOutputsChanged();emit playingChanged();emit errorOccurred(message);
+}
+void PlayerService::clearUnlaunchedNativeWarning(){
+  m_nativeWarningPending=false; m_nativeWarningSkipFuture=true;
+  // Once launched, preserve protocol flags until the helper reports its
+  // warning completion. Never kill a potentially running music stream.
+  if(m_nativePhase!=NativePhase::Starting && m_nativePhase!=NativePhase::Running && m_nativePhase!=NativePhase::Draining)
+    m_nativeWarningForSource=false;
 }
 void PlayerService::beginNativeFile(const QString &path,qint64 startFrame,qint64 endFrame){
   const bool warning=m_nativeWarningPending;
@@ -1046,17 +1301,18 @@ void PlayerService::playNativeBytes(const QByteArray &bytes){
 }
 void PlayerService::requestNativeStart(){
   if(m_nativePath.isEmpty()||!QFileInfo(m_nativePath).isFile()){nativeFailure(tr("Локальный аудиофайл недоступен"));return;}
-  if(m_volume!=1.0f||m_muted){pause();m_nativeStatus=tr("Прямой вывод: установите громкость 100%, выключите mute и отрегулируйте уровень на ЦАП");emit audioOutputsChanged();return;}
+  if(!nativeVolumeAllowed()){pause();m_nativeStatus=tr("Прямой вывод: установите громкость 100%, выключите mute и отрегулируйте уровень на ЦАП");emit audioOutputsChanged();return;}
   m_nativePhase=NativePhase::LaunchPending;m_nativeStatus=tr("Открытие прямого аудиовыхода…");
   m_nativePreparationDeadline.start(30000);m_nativeLaunchTimer.start();emit audioOutputsChanged();
 }
 void PlayerService::startNativeProcess(){
   if(m_nativePhase!=NativePhase::LaunchPending||!nativeOutput())return;
-  if(m_volume!=1.0f||m_muted){nativeFailure(tr("Прямой вывод требует громкости 100% и выключенного mute"));return;}
+  if(!nativeVolumeAllowed()){nativeFailure(tr("Прямой вывод требует громкости 100% и выключенного mute"));return;}
   if(toneRunning()){stopExclusiveTone();m_nativeLaunchTimer.start();return;}
   if(m_nativeProcess.state()!=QProcess::NotRunning){m_nativeLaunchTimer.start();return;}
-  if(m_nativeDiscovery.state()!=QProcess::NotRunning){m_nativeDiscovery.kill();m_nativeLaunchTimer.start();return;}
-  m_nativeRetired.clear();m_nativeMessages.clear();m_nativeHadUnderrun=false;
+  if(m_nativeDiscovery.state()!=QProcess::NotRunning || (wasapiExclusiveOutput() && !m_volumeEndpoint.isEmpty() && !m_hardwareVolume && (m_endpointVolumeBusy || m_endpointVolumeRetiring))){m_nativeLaunchTimer.start();return;}
+  if(m_discoverNative && wasapiExclusiveOutput() && selectedEndpointId().isEmpty()){nativeFailure(tr("Не подтверждён точный ID устройства WASAPI; обновите список аудиовыходов"));return;}
+  m_nativeRetired.clear();m_nativeMessages.clear();m_nativeHadUnderrun=false;m_nativeExactCandidate=false;m_nativeProgressConfirmed=false;
   m_nativeClockBucket=0;m_nativeLastUnderrunLogMs=-1;m_nativeLoggedMissing=0;m_nativeLoggedHost=0;
   m_nativePreparationDeadline.stop();
   m_nativePhase=NativePhase::Starting;
@@ -1065,9 +1321,29 @@ void PlayerService::startNativeProcess(){
   for(const auto &item:m_nativeOutputs){const auto row=item.toMap();if(row.value("id").toString()==m_preferredOutputId){logNative("OUTPUT_REQUEST "+row.value("title").toString());break;}}
   if(wasapiExclusiveOutput())logNative(QString("OUTPUT_OPTIONS timing=%1 pcm=%2 requested_latency_ms=%3")
       .arg(m_exclusiveOptions.polling?"polling":"event").arg(m_exclusiveOptions.pcm).arg(m_exclusiveOptions.latency));
+  // A paused/stopped helper must not replay a warning disabled during startup.
+  if(m_nativeWarningSkipFuture)m_nativeWarningForSource=false;
   QStringList args={"--play",m_preferredOutputId,m_nativePath,QString::number(m_nativePosition),m_nativeWarningForSource&&!m_nativeWarningPlayed?"warning":"music",
       m_exclusiveOptions.polling?"polling":"event",QString::number(m_exclusiveOptions.pcm),QString::number(m_exclusiveOptions.latency)};
   if(m_nativeCueStart>=0)args<<QString::number(m_nativeCueStart)<<QString::number(m_nativeCueEnd);
+  const QString endpoint=selectedEndpointId();
+  if(!endpoint.isEmpty())args<<QStringLiteral("--endpoint")<<endpoint;
+  #ifdef Q_OS_WIN
+  if(m_meterEventName.isEmpty()){
+    const QString name=QStringLiteral("Local\\YaMusic-meter-")+QUuid::createUuid().toString(QUuid::WithoutBraces);
+    bool complete=true;
+    for(int i=0;i<3;++i){
+      const QString eventName=name+QStringLiteral("-")+QString::number(i);
+      HANDLE event=CreateEventW(nullptr,TRUE,FALSE,reinterpret_cast<LPCWSTR>(eventName.utf16()));
+      if(event && GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(event);event=nullptr;}
+      if(!event){complete=false;break;}
+      m_meterEvents[i]=event;
+    }
+    if(complete){m_meterEventName=name;updateNativeMeterEvents();}
+    else for(auto &event:m_meterEvents){if(event)CloseHandle(event);event=nullptr;}
+  }
+  if(!m_meterEventName.isEmpty())args<<QStringLiteral("--meter-events")<<m_meterEventName;
+#endif
   m_nativeProcess.start(nativeHelperPath(),args);
 }
 void PlayerService::readNativeMessages(){
@@ -1099,13 +1375,16 @@ void PlayerService::readNativeMessages(){
       if(m_trackDurationMs<=0 && rawDuration>0){setTrackDuration(qint64(rawDuration));if(generation!=m_nativeGeneration)return;}
       const QString type=o.value("format").toString()=="float"?QStringLiteral("Float32"):tr("PCM %1 бит").arg(o.value("containerBits").toInt());
       m_nativeStatus=tr("%1: %2 Гц · %3 кан. · %4 (контейнер), без DSP").arg(o.value("mode").toString()).arg(o.value("rate").toInt()).arg(o.value("channels").toInt()).arg(type);
+      m_nativeExactCandidate=false;
       if(mode=="WASAPI Exclusive") {
         const int ar=o.value("actualRate").toInt(),
           ab=o.value("actualContainerBits").toInt(), av=o.value("actualValidBits").toInt();
-        if(NativeAudio::Protocol::reportedWasapiFormat(o.value("formatQueryResult").toDouble(-1),
+        const bool formatConfirmed=NativeAudio::Protocol::reportedWasapiFormat(o.value("formatQueryResult").toDouble(-1),
            o.value("actualRate").toDouble(-1),o.value("actualChannels").toDouble(-1),
            o.value("actualContainerBits").toDouble(-1),o.value("actualValidBits").toDouble(-1),o.value("actualTag").toDouble(-1),
-           o.value("rate").toDouble(-1),o.value("channels").toDouble(-1),o.value("requestedValidBits").toDouble(-1),format))
+           o.value("rate").toDouble(-1),o.value("channels").toDouble(-1),o.value("requestedValidBits").toDouble(-1),format);
+        m_nativeExactCandidate=formatConfirmed && format=="integer" && o.value("exactLosslessInteger").isBool() && o.value("exactLosslessInteger").toBool();
+        if(formatConfirmed)
           m_nativeStatus+=tr("; WASAPI: %1 Гц · %2 значащих / %3 бит").arg(ar).arg(av).arg(ab);
         else m_nativeStatus+=tr("; фактический формат WASAPI не подтверждён");
       }
@@ -1122,6 +1401,10 @@ void PlayerService::readNativeMessages(){
       const auto rawMs=o.value("ms").toDouble(-1);
       if(m_nativePhase!=NativePhase::Running || !NativeAudio::Protocol::position(rawMs,o.value("underrun").toDouble(-1),o.value("hostEvents").toDouble(-1))) {invalid();return;}
       const auto ms=qint64(rawMs);if(ms<m_nativePosition){invalid();return;}
+      if(m_meterEnabled && o.value("meterValid").toBool() && o.value("meterMode").toInt(-1)==m_meterMode){
+        const auto l=o.value("meterL").toDouble(-1), r=o.value("meterR").toDouble(-1);
+        if(std::isfinite(l) && std::isfinite(r) && l>=0 && l<=1 && r>=0 && r<=1){m_meterLeft=float(l);m_meterRight=float(r);m_meterClock.start();}
+      }
       if(ms>m_nativePosition)m_nativeWatchdog.start(10000);
       const auto missing=o.value("underrun").toDouble(), host=o.value("hostEvents").toDouble();
       const auto elapsed=o.value("elapsedMs").toDouble(-1), consumed=o.value("consumedFrames").toDouble(-1);
@@ -1138,9 +1421,12 @@ void PlayerService::readNativeMessages(){
         m_nativeHadUnderrun=true;m_nativeStatus+=tr("; пропуски буфера (Bit-perfect не подтверждён)");emit audioOutputsChanged();
         if(generation!=m_nativeGeneration)return;
       }
+      if(!m_nativeProgressConfirmed && NativeAudio::Protocol::counter(consumed) && consumed>0){
+        m_nativeProgressConfirmed=true;emit audioOutputsChanged();if(generation!=m_nativeGeneration)return;
+      }
       if(m_listeningClock.isValid())m_listenedMs+=ListeningProgress::credit(m_listeningPosition,ms,m_listeningClock.elapsed(),m_listeningActive);
       m_nativePosition=ms;m_listeningPosition=ms;m_listeningClock.restart();emit positionChanged(ms);
-    }else if(event=="done"){if(m_nativePhase!=NativePhase::Running){nativeFailure(tr("Некорректное завершение аудиодвижка"));return;}m_nativePhase=NativePhase::Draining;m_listeningActive=false;logNative("OUTPUT_DONE");}
+    }else if(event=="done"){if(m_nativePhase!=NativePhase::Running){nativeFailure(tr("Некорректное завершение аудиодвижка"));return;}m_nativePhase=NativePhase::Draining;m_listeningActive=false;logNative("OUTPUT_DONE");emit audioOutputsChanged();}
     else if(event=="error"){
       const auto message=o.value("message").toString();if(message.isEmpty()){invalid();return;}
       QString display=tr("Прямой аудиовыход: %1").arg(message.left(950));
@@ -1154,7 +1440,7 @@ void PlayerService::readNativeMessages(){
     } else if(event=="underrun") {
       const auto frames=o.value("frames").toDouble(-1), host=o.value("hostEvents").toDouble(-1);
       if(m_nativePhase!=NativePhase::Running || !NativeAudio::Protocol::counter(frames) || !NativeAudio::Protocol::counter(host)){invalid();return;}
-      if(frames>0 || host>0){m_nativeStatus+=tr("; недоставленные кадры: %1, сбои драйвера: %2").arg(frames).arg(host);logNative(m_nativeStatus);emit audioOutputsChanged();}
+      if(frames>0 || host>0){m_nativeHadUnderrun=true;m_nativeStatus+=tr("; недоставленные кадры: %1, сбои драйвера: %2").arg(frames).arg(host);logNative(m_nativeStatus);emit audioOutputsChanged();}
     } else {invalid();return;}
     if(generation!=m_nativeGeneration||!NativeAudio::acceptsEvents(m_nativePhase))return;
   }

@@ -1,10 +1,13 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QSet>
 #include <QString>
 #include <QTimer>
+#include <QPointer>
 
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -36,6 +39,18 @@ public:
   void setManualTracks(const QString &ids);
   int trackMatch(const QString &id) const;
   bool setManualEntry(const QString &id, bool artist, bool blocked);
+  // Separate read-only, opt-in diagnostic. Never participates in artistMatch/trackMatch.
+  bool topAutoEnabled() const { return m_topAutoEnabled; }
+  void setTopAutoEnabled(bool enabled);
+  bool topPrefetchEnabled() const { return m_topPrefetchEnabled; }
+  void setTopPrefetchEnabled(bool enabled);
+  QString topCacheStatus() const;
+  void clearTopCache();
+  QString topStatus(const QString &id,const QString &name) const;
+  bool topMatched(const QString &id,const QString &name) const;
+  // False only when temporarily busy / rate limited.
+  int topRetryDelayMs() const;
+  bool checkTopArtist(const QString &id,const QString &name,bool manual=false);
   Q_SIGNAL void statusChanged();
 
   // Список изменился (загрузился или обновился).
@@ -51,12 +66,28 @@ private:
   bool loadFromDisk(bool allowStale);
   bool saveToDisk(const QByteArray &data) const;
   QString cacheFilePath() const;
+  QString topCacheFilePath() const;
+  void loadTopCache();
+  void saveTopCache();
+  void scheduleTopExpiry();
 
   QNetworkAccessManager *m_network = nullptr;
   QSet<QString> m_aiArtists;
   QSet<QString> m_manualArtists;
   QSet<QString> m_aiTracks;
   QSet<QString> m_manualTracks;
+  struct TopResult { QString name; QString message; bool matched=false; qint64 checkedAt=0; };
+  QHash<QString,TopResult> m_topResults;
+  QElapsedTimer m_topLastRequest;
+  QElapsedTimer m_topBackoff;
+  qint64 m_topBackoffMs=0;
+  QString m_topPendingId, m_topPendingName;
+  bool m_topAutoEnabled=false;
+  bool m_topPrefetchEnabled=false;
+  QPointer<QNetworkReply> m_topReply;
+  quint64 m_topEpoch=0;
+  QTimer m_topExpiry;
+  QString m_topCacheError;
   QTimer m_refreshTimer;
   QString m_error;
   QString m_manualError;

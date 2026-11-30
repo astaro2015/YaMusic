@@ -28,6 +28,11 @@ class PlaybackSettingsController : public QObject {
   Q_PROPERTY(QVariantList audioOutputs READ audioOutputs NOTIFY audioOutputsChanged)
   Q_PROPERTY(QString selectedOutputId READ selectedOutputId NOTIFY audioOutputsChanged)
   Q_PROPERTY(QString audioOutputStatus READ audioOutputStatus NOTIFY audioOutputsChanged)
+  Q_PROPERTY(bool bitPerfectCandidate READ bitPerfectCandidate NOTIFY audioOutputsChanged)
+  Q_PROPERTY(QString bitPerfectStatus READ bitPerfectStatus NOTIFY audioOutputsChanged)
+  Q_PROPERTY(bool hardwareMuted READ hardwareMuted NOTIFY audioOutputsChanged)
+  Q_PROPERTY(bool hardwareVolumeAvailable READ hardwareVolumeAvailable NOTIFY audioOutputsChanged)
+  Q_PROPERTY(QString volumeControlStatus READ volumeControlStatus NOTIFY audioOutputsChanged)
   Q_PROPERTY(bool nativeOutput READ nativeOutput NOTIFY audioOutputsChanged)
   Q_PROPERTY(bool wasapiExclusiveOutput READ wasapiExclusiveOutput NOTIFY audioOutputsChanged)
   Q_PROPERTY(QStringList detectedAsioDrivers READ detectedAsioDrivers NOTIFY audioOutputsChanged)
@@ -48,6 +53,11 @@ public:
   Q_INVOKABLE void stopExclusiveTone();
   QVariantList audioOutputs() const;
   bool nativeOutput() const;
+  bool bitPerfectCandidate() const;
+  QString bitPerfectStatus() const;
+  bool hardwareMuted() const;
+  bool hardwareVolumeAvailable() const;
+  QString volumeControlStatus() const;
   bool wasapiExclusiveOutput() const;
   Q_INVOKABLE bool openWindowsSoundSettings() const;
   QString selectedOutputId() const;

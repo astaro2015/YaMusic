@@ -1,0 +1,4 @@
+Base 1.0.26: outer SHA256 and all internal manifest entries verified.
+PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -p test_*.py: 67/67 PASS.
+Node: actual QML angleForDb, scaleXAt, needleLengthForAngle: 804 positions across four styles PASS; monotonicity, endpoints, intersection, bounds.
+Qt/Windows runtime, visual appearance, resource usage NOT RUN; Qt SDK absent. No CTest targets disabled or added. Previous Windows result 1.0.22: 49/50 CTest.

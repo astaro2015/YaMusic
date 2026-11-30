@@ -1,5 +1,7 @@
 #include "../src/Yandex/Catalog/AiArtistList.h"
 #include "../src/Yandex/Catalog/AiService.h"
+#include "../src/Yandex/Catalog/AiTopPage.h"
+#include "../src/Yandex/Catalog/AiTopCache.h"
 #include "../src/Yandex/Personal/DislikeConfirmation.h"
 #include <QTest>
 #include <QSettings>
@@ -9,6 +11,78 @@
 class AiArtistListTest : public QObject {
   Q_OBJECT
 private slots:
+  void aiTopPageRequiresMatchingTitleAndHeading() {
+    const auto html=QStringLiteral("<title>PHURS - ИИ Музыка TOP</title><h1>PHURS</h1>").toUtf8();
+    QVERIFY(AiTopPage::matches(html,QStringLiteral("PHURS")));
+    QVERIFY(!AiTopPage::matches(html,QStringLiteral("Other")));
+    QVERIFY(!AiTopPage::matches(html+"<h1>PHURS</h1>",QStringLiteral("PHURS")));
+    QVERIFY(!AiTopPage::matches("<h1>PHURS</h1>",QStringLiteral("PHURS")));
+    QVERIFY(!AiTopPage::matches(QByteArray(AiTopPage::maxBytes+1,'x'),QStringLiteral("PHURS")));
+  }
+  void aiTopPageMaddoxChainWithInlineHeading() {
+    using R=AiTopPage::Result;
+    const auto card=QStringLiteral("<title>Maddox Chain - ИИ Музыка TOP</title><h1><span class='artist'>Maddox</span> <strong>Chain</strong></h1><p>Graveyard Whiskey Burn</p>").toUtf8();
+    const auto name=QStringLiteral("Maddox Chain");
+    QVERIFY(AiTopPage::inspect(card,name)==R::Matched);
+    QVERIFY(AiTopPage::inspect(card,QStringLiteral("Other"))==R::NameMismatch);
+    QVERIFY(AiTopPage::inspect(card+"<h1>Maddox Chain</h1>",name)==R::Ambiguous);
+    QVERIFY(AiTopPage::inspect(QByteArray("<p>Maddox Chain</p>"),name)==R::MissingTitle);
+    auto noHeading=card; noHeading.replace("<h1>","<h2>");
+    QVERIFY(AiTopPage::inspect(noHeading,name)==R::MissingHeading);
+    auto unsupported=card; unsupported.replace("<strong>","<a>");
+    QVERIFY(AiTopPage::inspect(unsupported,name)==R::UnsupportedMarkup);
+    auto wrongTitle=card; wrongTitle.replace("<title>Maddox Chain", "<title>Other");
+    QVERIFY(AiTopPage::inspect(wrongTitle,name)==R::TitleMismatch);
+  }
+  void topCacheRoundTripAndBounds() {
+    using namespace AiTopCache;
+    const qint64 now=1800000000000LL;
+    Entries entries;
+    entries.insert("26105827",Entry{QStringLiteral("Maddox Chain"),now-1000});
+    entries.insert("2",Entry{QStringLiteral("Устарел"),now-ttlMs});
+    entries.insert("3",Entry{QStringLiteral("Будущее"),now+1000});
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path=dir.filePath("ai_top_matches_v1.json");
+    QVERIFY(save(path,entries,now));
+    Entries restored;
+    QVERIFY(load(path,now,restored));
+    QCOMPARE(restored.size(),1);
+    QCOMPARE(restored.value("26105827").name,QStringLiteral("Maddox Chain"));
+    QCOMPARE(restored.value("26105827").checkedAt,now-1000);
+    QVERIFY(load(path,now+ttlMs,restored));
+    QVERIFY(restored.isEmpty());
+    QVERIFY(load(path,now,restored));
+    QVERIFY(!decode("{broken",now,restored));
+    QVERIFY(!decode(R"({"schema":2,"matches":[]})",now,restored));
+    QVERIFY(!decode(R"({"schema":1,"matches":[{"id":"local:1","name":"Bad","checkedAt":1800000000000}]})",now,restored));
+    QVERIFY(!decode(R"({"schema":1,"matches":[{"id":"1","name":"A","checkedAt":1800000000000},{"id":"1","name":"B","checkedAt":1800000000000}]})",now,restored));
+    QVERIFY(!decode(QByteArray(maxBytes+1,'x'),now,restored));
+    QCOMPARE(restored.size(),1); // malformed input does not replace last good state
+    Entries excessive;
+    for(int i=1;i<=maxEntries+1;++i)excessive.insert(QString::number(i),Entry{"A",now});
+    QVERIFY(!save(path,excessive,now));
+    QVERIFY(load(path,now,restored));
+    QCOMPARE(restored.size(),1);
+    QVERIFY(save(path,{},now));
+    QVERIFY(load(path,now,restored));
+    QVERIFY(restored.isEmpty());
+  }
+  void topCacheRetryAfter() {
+    const auto now=QDateTime::fromString("2026-11-30T12:00:00Z",Qt::ISODate);
+    QCOMPARE(AiTopCache::retryAfterSeconds("",now),qint64(60));
+    QCOMPARE(AiTopCache::retryAfterSeconds("not a delay",now),qint64(60));
+    QCOMPARE(AiTopCache::retryAfterSeconds("0",now),qint64(5));
+    QCOMPARE(AiTopCache::retryAfterSeconds("120",now),qint64(120));
+    QCOMPARE(AiTopCache::retryAfterSeconds("-1",now),qint64(5));
+    QCOMPARE(AiTopCache::retryAfterSeconds("5",now),qint64(5));
+    QCOMPARE(AiTopCache::retryAfterSeconds("86400",now),qint64(86400));
+    QCOMPARE(AiTopCache::retryAfterSeconds("86401",now),qint64(86400));
+    QCOMPARE(AiTopCache::retryAfterSeconds("9223372036854775807",now),qint64(86400));
+    QCOMPARE(AiTopCache::retryAfterSeconds("-9223372036854775808",now),qint64(5));
+    QCOMPARE(AiTopCache::retryAfterSeconds("999999",now),qint64(86400));
+    QCOMPARE(AiTopCache::retryAfterSeconds("Mon, 30 Nov 2026 12:02:00 GMT",now),qint64(120));
+  }
   void manualListsAreIndependentAndPersistent() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());

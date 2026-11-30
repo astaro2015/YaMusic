@@ -4,8 +4,11 @@
 #include "CrossfadeTiming.h"
 #include "../NativeAudio/NativeLifecycle.h"
 #include "../NativeAudio/ExclusiveOptions.h"
+#include "../NativeAudio/NativeProtocol.h"
+#include "../NativeAudio/LevelMeter.h"
 #include <QElapsedTimer>
 #include <QAudioOutput>
+#include <QAudioBufferOutput>
 #include <QAudioDevice>
 #include <QMediaDevices>
 #include <QVariantList>
@@ -19,7 +22,9 @@
 #include <QProcess>
 #include <QFile>
 #include <atomic>
+#include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
 // Воспроизведение трека.
@@ -32,7 +37,7 @@ class PlayerService : public QObject {
   Q_OBJECT
 
 public:
-  explicit PlayerService(QObject *parent = nullptr, bool discoverNative = true);
+  explicit PlayerService(QObject *parent = nullptr, bool discoverNative = true, bool persistVolume = false);
   ~PlayerService() override;
   bool nativeOutput() const { return m_preferredOutputId.startsWith(QStringLiteral("native:")); }
   // Persisted native IDs encode PaHostApiTypeId (paWASAPI == 13).
@@ -44,9 +49,20 @@ public:
   void startExclusiveTone(int rate);
   void stopExclusiveTone();
   void playNativeBytes(const QByteArray &bytes);
-  void setNativeWarningPending() { m_nativeWarningPending = true; }
+  void setNativeWarningPending() { m_nativeWarningPending = true; m_nativeWarningSkipFuture=false; }
+  void clearUnlaunchedNativeWarning();
 
   bool isPlaying() const;
+  void setMeterEnabled(bool enabled);
+  void setMeterMode(int mode);
+  QVariantList meterLevels() const;
+  bool meterMixEstimated() const { return m_meterEnabled && !nativeOutput() && m_fading; }
+  bool bitPerfectCandidate() const { return NativeAudio::Protocol::bitPerfectCandidate(m_nativePhase==NativeAudio::Phase::Running, m_nativeExactCandidate, m_nativeProgressConfirmed, m_nativeHadUnderrun); }
+  bool hardwareVolumeAvailable() const { return m_hardwareVolume && m_volumeEndpoint==selectedEndpointId(); }
+  bool hardwareMuted() const { return hardwareVolumeAvailable() && m_endpointMuted.value_or(false); }
+  QString bitPerfectStatus() const;
+  QString volumeControlStatus() const;
+  void toggleVolumeSilence();
   QVariantList audioOutputs() const;
   QString preferredOutputId() const { return m_preferredOutputId; }
   QString selectedOutputId() const;
@@ -128,7 +144,30 @@ signals:
   void sourceAboutToBeDetached(QIODevice *device);
 
 private:
+  friend class AudioOutputTest; // isolated fake endpoint process; no real COM/device in regression
   void applyVolume();
+  void refreshEndpointVolume();
+  void pollEndpointVolume();
+  void startEndpointVolumeProcess();
+  void readEndpointVolumeReply();
+  void failEndpointVolume();
+  void resetEndpointVolume();
+  void sendEndpointVolumeCommand(const QByteArray &command);
+  void flushEndpointVolumeWrite();
+  void saveVolume();
+  bool nativeVolumeAllowed() const { return NativeAudio::Protocol::nativeVolumeAllowed(hardwareVolumeAvailable(),m_volume,m_muted); }
+  QString selectedEndpointId() const;
+  QString endpointVolumeKey() const;
+  QTimer m_endpointVolumeTimer, m_endpointVolumeDeadline, m_endpointVolumeWriteTimer;
+  QProcess m_endpointVolumeProcess;
+  QByteArray m_endpointVolumeReply;
+  QString m_volumeEndpoint, m_volumeProcessEndpoint;
+  std::optional<float> m_pendingEndpointVolume, m_inFlightEndpointVolume;
+  std::optional<bool> m_endpointMuted;
+  bool m_endpointVolumeBusy=false, m_endpointVolumeRetiring=false;
+  bool m_endpointVolumeFailed=false;
+  bool m_hardwareVolume = false;
+  float m_lastAudibleVolume = 1.0f;
   void discoverNativeOutputs();
   void readNativeMessages();
   void startNativeProcess();
@@ -138,8 +177,11 @@ private:
   void publishNativeFile(const QString &path, bool start);
   QString nativeHelperPath() const;
   bool m_discoverNative = true;
+  bool m_persistVolume = false;
   NativeAudio::ExclusiveOptions m_exclusiveOptions;
   bool m_nativeHadUnderrun = false;
+  bool m_nativeExactCandidate = false;
+  bool m_nativeProgressConfirmed = false;
   qint64 m_nativeClockBucket=0;
   qint64 m_nativeLastUnderrunLogMs = -1;
   double m_nativeLoggedMissing = 0, m_nativeLoggedHost = 0;
@@ -175,6 +217,7 @@ private:
   bool m_nativeWarningPending = false;
   bool m_nativeWarningForSource = false;
   bool m_nativeWarningPlayed = false;
+  bool m_nativeWarningSkipFuture = false;
   void requestNativeStart();
   void resetListeningProgress();
   qint64 m_listenedMs = 0;
@@ -207,6 +250,27 @@ private:
   QList<QAudioDevice> m_availableOutputs;
   QString m_preferredOutputId;
   QAudioDevice m_effectiveAudioDevice;
+  // Buffer outputs outlive both players; no decoder is created for the meter.
+  QAudioBufferOutput m_firstMeter, m_secondMeter;
+  bool m_meterEnabled=false;
+  int m_meterMode=0;
+  std::array<void*,3> m_meterEvents{};
+  void updateNativeMeterEvents();
+  QString m_meterEventName;
+  QElapsedTimer m_meterClock;
+  float m_meterLeft=0, m_meterRight=0;
+  struct SharedMeterVoice {
+    QElapsedTimer clock;
+    AudioMeter::Envelope envelope;
+    AudioMeter::Peaks level;
+    void reset() { clock.invalidate(); envelope.reset(); level={}; }
+    bool fresh() const { return clock.isValid() && clock.elapsed()<=750; }
+  };
+  std::array<SharedMeterVoice,2> m_sharedMeters;
+  double m_firstMeterGain=1., m_secondMeterGain=0.;
+  void resetSharedMeters();
+  void receiveMeter(const QAudioBuffer &buffer, bool second);
+  void updateMeterOutputs();
   QMediaPlayer m_player;
   QAudioOutput m_audioOutput;
   QMediaPlayer m_secondPlayer;

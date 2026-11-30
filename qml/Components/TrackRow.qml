@@ -24,6 +24,8 @@ Item {
     readonly property bool highlighted: root.hasController && root.trackId.length > 0
         && String(root.controller.currentTrackId || "") === root.trackId
 
+    readonly property bool showBitPerfectBadge: root.highlighted && root.controller.playing === true &&
+        !!root.controller.playbackSettingsController && root.controller.playbackSettingsController.bitPerfectCandidate === true
     readonly property bool liked: {
         if (!root.hasController || !root.trackId.length || root.trackId.trim().toLowerCase().startsWith("local:")) return false
         root.controller.likesRevision
@@ -350,7 +352,7 @@ Item {
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
 
-            visible: root.showAiBadge || root.showUncensoredBadge
+            visible: root.showAiBadge || root.showUncensoredBadge || root.showBitPerfectBadge
             spacing: 4
 
             Badge {
@@ -359,6 +361,14 @@ Item {
                 badgeColor: root.aiBadgeColor
             }
 
+            Badge {
+                visible: root.showBitPerfectBadge
+                text: "BP*"
+                badgeColor: AppTheme.info
+                ToolTip.visible: bpHover.hovered
+                ToolTip.text: qsTr("Bit-perfect: подтверждённый целочисленный тракт WASAPI, без обнаруженных пропусков. Физический ЦАП не измерен.")
+                HoverHandler { id: bpHover }
+            }
             Badge {
                 visible: root.showUncensoredBadge
                 text: "Без цензуры"

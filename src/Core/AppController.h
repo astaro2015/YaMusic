@@ -27,6 +27,9 @@
 #include "ThemeController.h"
 #include "UpdateController.h"
 #include <QObject>
+#include <QWindow>
+#include <QPointer>
+#include <QRect>
 #include <QSet>
 #include <QHash>
 #include <QString>
@@ -34,6 +37,7 @@
 #include <QVariantMap>
 #include <QUrl>
 #include <QStringList>
+#include <QTimer>
 
 class AccountService;
 class AiService;
@@ -164,6 +168,11 @@ class AppController : public QObject {
   Q_PROPERTY(QString aiYandexProbeStatus READ aiYandexProbeStatus NOTIFY aiStatusChanged)
   Q_PROPERTY(QString aiYandexProbeDetails READ aiYandexProbeDetails NOTIFY aiStatusChanged)
   Q_PROPERTY(bool aiYandexProbeBusy READ aiYandexProbeBusy NOTIFY aiStatusChanged)
+  Q_PROPERTY(bool aiTopAutoEnabled READ aiTopAutoEnabled WRITE setAiTopAutoEnabled NOTIFY aiStatusChanged)
+  Q_PROPERTY(bool aiTopPrefetchEnabled READ aiTopPrefetchEnabled WRITE setAiTopPrefetchEnabled NOTIFY aiStatusChanged)
+  Q_PROPERTY(QString aiTopCacheStatus READ aiTopCacheStatus NOTIFY aiStatusChanged)
+  Q_PROPERTY(QString aiTopStatus READ aiTopStatus NOTIFY aiStatusChanged)
+  Q_PROPERTY(bool aiTopMatched READ aiTopMatched NOTIFY aiStatusChanged)
   Q_PROPERTY(QString aiDatabaseStatus READ aiDatabaseStatus NOTIFY aiStatusChanged)
   Q_PROPERTY(QVariantList aiEvents READ aiEvents NOTIFY aiStatusChanged)
   Q_PROPERTY(QString aiFingerprint READ aiFingerprint NOTIFY aiStatusChanged)
@@ -279,6 +288,13 @@ public:
   Q_INVOKABLE void setShuffle(bool enabled);
   Q_INVOKABLE void seek(qint64 position);
   Q_INVOKABLE void setVolume(float volume);
+  Q_PROPERTY(bool miniMeterRendering READ miniMeterRendering NOTIFY miniMeterRenderingChanged)
+  bool miniMeterRendering() const { return m_miniMeterRendering; }
+  Q_INVOKABLE void setMiniMeterWindow(QWindow *window, bool enabled);
+  Q_INVOKABLE QVariantList miniMeterLevels() const;
+  Q_INVOKABLE bool miniMeterMixEstimated() const;
+  Q_INVOKABLE QRect miniWindowWorkArea(QWindow *window) const;
+  Q_INVOKABLE void toggleVolumeSilence();
 
   Q_INVOKABLE void copyTrack(const QString &title, const QString &artist);
 
@@ -370,6 +386,15 @@ public:
   void setAiManualEnabled(bool enabled);
   void setAiYandexBlockMask(int mask);
   Q_INVOKABLE void checkCurrentAiCredits();
+  bool aiTopAutoEnabled() const;
+  void setAiTopAutoEnabled(bool enabled);
+  bool aiTopPrefetchEnabled() const;
+  void setAiTopPrefetchEnabled(bool enabled);
+  QString aiTopCacheStatus() const;
+  Q_INVOKABLE void clearAiTopCache();
+  QString aiTopStatus() const;
+  bool aiTopMatched() const;
+  Q_INVOKABLE void checkAiTopArtist();
   QString aiDatabaseStatus() const;
   QString aiFilterStats() const;
   QVariantList aiEvents() const { return m_aiEvents; }
@@ -503,8 +528,16 @@ signals:
   void queueChanged();
 
   void streamQualityInfoChanged();
+  void miniMeterRenderingChanged();
 
+protected:
+  bool eventFilter(QObject *watched, QEvent *event) override;
 private:
+  void updateMiniMeterRendering();
+  QPointer<QWindow> m_meterWindow;
+  QMetaObject::Connection m_meterWindowDestroyed;
+  bool m_miniMeterRequested=false;
+  bool m_miniMeterRendering=false;
   void connectAccount();
   void connectSearch();
   void connectLibrarySignals();
@@ -525,6 +558,8 @@ private:
   int officialAiMark(const QString &id) const;
   void notifyAiSourcesChanged();
   void scheduleAiCredits();
+  void scheduleAiTop();
+  void scheduleAiTopPrefetch();
   // Автодизлайк/пропуск для текущего трека (если включены).
   void handleAiTrackPolicy();
   void autoDislikeTrack(const Track &track);
@@ -595,6 +630,12 @@ private:
   QString m_aiCreditsStatus;
   bool m_aiCreditsBusy = false;
   quint64 m_aiCreditsEpoch = 0;
+  QTimer m_aiTopTimer;
+  qsizetype m_aiTopIndex=0;
+  qsizetype m_aiTopPrefetchIndex=0;
+  QStringList m_aiTopPrefetchKey;
+  quint64 m_aiTopGeneration=0;
+  bool m_aiTopManual=false;
   QHash<QString, Track> m_aiDislikesPending;
   QHash<QString, QString> m_aiChecked;
   QSet<QString> m_aiDetected;

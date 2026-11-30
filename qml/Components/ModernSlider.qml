@@ -5,6 +5,10 @@ import YaMusic 1.0
 Basic.Slider {
     id: control
     property color accentColor: AppTheme.accent
+    property color trackColor: AppTheme.border
+    property color disabledColor: AppTheme.textDisabled
+    property color hoverColor: AppTheme.accentHover
+    property color focusColor: AppTheme.textPrimary
     implicitHeight: 30
     padding: 6
     hoverEnabled: true
@@ -15,13 +19,13 @@ Basic.Slider {
         width: Math.max(0, control.availableWidth - control.handle.width)
         height: 4
         radius: 2
-        color: AppTheme.border
+        color: control.trackColor
         Rectangle {
             width: parent.width * control.position
             x: control.mirrored ? parent.width - width : 0
             height: parent.height
             radius: 2
-            color: control.enabled ? control.accentColor : AppTheme.textDisabled
+            color: control.enabled ? control.accentColor : control.disabledColor
         }
     }
     handle: Rectangle {
@@ -32,8 +36,8 @@ Basic.Slider {
         width: implicitWidth
         height: implicitHeight
         radius: 7
-        color: !control.enabled ? AppTheme.textDisabled : control.pressed ? AppTheme.accentHover : control.accentColor
+        color: !control.enabled ? control.disabledColor : control.pressed ? control.hoverColor : control.accentColor
         border.width: control.visualFocus ? 2 : 0
-        border.color: AppTheme.textPrimary
+        border.color: control.focusColor
     }
 }

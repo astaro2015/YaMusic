@@ -9,6 +9,7 @@ Item {
     property string entityType: ""
     property var controller
     property color baseColor: AppTheme.textSecondary
+    property color hoverColor: AppTheme.accent
 
     // Шрифт ссылки: чтобы список артистов в плеере наследовал размер
     // конкретной поверхности (нижняя панель, мини-плеер, развёрнутый плеер).
@@ -33,7 +34,7 @@ Item {
         textFormat: Text.PlainText
         elide: Text.ElideRight
 
-        color: mouseArea.containsMouse && root.linkEnabled ? AppTheme.accent : root.baseColor
+        color: mouseArea.containsMouse && root.linkEnabled ? root.hoverColor : root.baseColor
         font.underline: mouseArea.containsMouse
 
         MouseArea {

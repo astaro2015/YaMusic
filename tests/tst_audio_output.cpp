@@ -1,5 +1,7 @@
 #include "../src/Player/PlayerService.h"
 #include "../src/Core/PlaybackSettingsController.h"
+#include "../src/Core/AudioQualityController.h"
+#include "../src/Core/ThemeController.h"
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QFileInfo>
@@ -7,9 +9,143 @@
 #include <QStandardPaths>
 #include <QVariantMap>
 #include <QtTest>
+#include <QGuiApplication>
+#include <QThread>
+#include <cstdio>
+#include <cstring>
 class AudioOutputTest : public QObject {
  Q_OBJECT
+ void launchFakeEndpoint(PlayerService &player,const QString &mode){
+  player.m_preferredOutputId="native:13:fake:1:1";
+  player.m_nativeOutputs={QVariantMap{{"id",player.m_preferredOutputId},{"title","Fake device"},{"endpointId","fake-exact-id"}}};
+  player.m_volumeEndpoint=player.m_volumeProcessEndpoint="fake-exact-id";
+  player.m_endpointVolumeBusy=true;
+  player.m_endpointVolumeDeadline.start(5000);
+  player.m_endpointVolumeProcess.start(QCoreApplication::applicationFilePath(),{"--fake-endpoint-volume",mode});
+ }
 private slots:
+ void meterSubscriptionDetachesOnNativeAndDisable(){
+  PlayerService player(nullptr,false);
+  QVERIFY(!player.m_player.audioBufferOutput());
+  player.setMeterEnabled(true); QVERIFY(player.m_player.audioBufferOutput()); QVERIFY(player.m_secondPlayer.audioBufferOutput());
+  player.setPreferredOutputId("native:13:fake:1:1");
+  QVERIFY(!player.m_player.audioBufferOutput()); QVERIFY(!player.m_secondPlayer.audioBufferOutput());
+  player.setPreferredOutputId({}); QVERIFY(player.m_player.audioBufferOutput());
+  player.setMeterEnabled(false); QVERIFY(!player.m_player.audioBufferOutput()); QVERIFY(!player.m_secondPlayer.audioBufferOutput());
+  QVERIFY(player.meterLevels().isEmpty());
+ }
+ void warningCancellationBeforeNativeLaunch(){
+  using Phase=NativeAudio::Phase;
+  PlayerService player(nullptr,false);
+  for(const auto phase:{Phase::Idle,Phase::Staging,Phase::PausedStaging,Phase::Paused,Phase::LaunchPending}){
+    player.m_nativePhase=phase; player.m_nativeWarningPending=true; player.m_nativeWarningForSource=true;
+    player.clearUnlaunchedNativeWarning();
+    QVERIFY(!player.m_nativeWarningPending); QVERIFY(!player.m_nativeWarningForSource);
+  }
+  for(const auto phase:{Phase::Starting,Phase::Running,Phase::Draining}){
+    player.m_nativePhase=phase; player.m_nativeWarningPending=true; player.m_nativeWarningForSource=true;
+    player.clearUnlaunchedNativeWarning();
+    QVERIFY(!player.m_nativeWarningPending); QVERIFY(player.m_nativeWarningForSource); QVERIFY(player.m_nativeWarningSkipFuture);
+  }
+  player.m_nativePhase=Phase::Idle;
+  player.setNativeWarningPending(); QVERIFY(!player.m_nativeWarningSkipFuture);
+ }
+ void meterVoicesResetOnDisableAndModeChange(){
+  PlayerService player(nullptr,false);
+  player.setMeterEnabled(true);
+  for(auto &voice:player.m_sharedMeters){voice.clock.start(); voice.level={.5f,.5f};}
+  player.setMeterMode(1);
+  for(const auto &voice:player.m_sharedMeters){QVERIFY(!voice.fresh()); QCOMPARE(voice.level.left,0.f);}
+  for(auto &voice:player.m_sharedMeters)voice.clock.start();
+  player.setMeterEnabled(false);
+  for(const auto &voice:player.m_sharedMeters)QVERIFY(!voice.fresh());
+ }
+ void isolatedEndpointCoalescingAndRouteChange(){
+  QTemporaryDir directory; QVERIFY(directory.isValid());
+  QSettings::setDefaultFormat(QSettings::IniFormat); QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,directory.path());
+  QCoreApplication::setOrganizationName("YaMusicAudioOutputTest"); QCoreApplication::setApplicationName("AudioOutputTest"); QSettings().clear();
+  QSettings().setValue("playback/sharedVolume",0.375f);
+  PlayerService player(nullptr,false,true); launchFakeEndpoint(player,"normal");
+  QTRY_VERIFY(player.hardwareVolumeAvailable()); QCOMPARE(player.volume(),0.4f);
+  player.setVolume(0.1f); player.setVolume(0.2f); player.setVolume(0.3f);
+  QVERIFY(player.m_pendingEndpointVolume.has_value()); QCOMPARE(*player.m_pendingEndpointVolume,0.3f);
+  QTRY_COMPARE(player.volume(),0.3f); QVERIFY(!player.m_pendingEndpointVolume); QVERIFY(!player.m_inFlightEndpointVolume);
+  QTRY_VERIFY(player.hardwareMuted()); // fake external mute, no SetMute or pause
+  player.setVolume(0.7f); QTRY_VERIFY(player.m_inFlightEndpointVolume.has_value());
+  player.setPreferredOutputId({}); QTRY_VERIFY(player.m_endpointVolumeProcess.state()==QProcess::NotRunning);
+  QVERIFY(!player.hardwareVolumeAvailable()); QVERIFY(!player.hardwareMuted()); QCOMPARE(player.volume(),0.375f);
+ }
+ void isolatedEndpointInvalidAndTimeout(){
+  QTemporaryDir directory; QVERIFY(directory.isValid());
+  QSettings::setDefaultFormat(QSettings::IniFormat); QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,directory.path());
+  QCoreApplication::setOrganizationName("YaMusicAudioOutputTest"); QCoreApplication::setApplicationName("AudioOutputTest"); QSettings().clear();
+  { PlayerService player(nullptr,false); launchFakeEndpoint(player,"malformed");
+    QTRY_VERIFY(player.m_endpointVolumeFailed); QTRY_VERIFY(player.m_endpointVolumeProcess.state()==QProcess::NotRunning);
+    QVERIFY(!player.hardwareVolumeAvailable()); }
+  { PlayerService player(nullptr,false); launchFakeEndpoint(player,"stall");
+    QTRY_VERIFY(player.hardwareVolumeAvailable()); player.setVolume(0.2f); QTRY_VERIFY(player.m_inFlightEndpointVolume.has_value());
+    player.m_endpointVolumeDeadline.start(100);
+    QTRY_VERIFY(player.m_endpointVolumeFailed); QTRY_VERIFY(player.m_endpointVolumeProcess.state()==QProcess::NotRunning);
+    QVERIFY(!player.hardwareVolumeAvailable()); QVERIFY(!player.m_pendingEndpointVolume); QVERIFY(!player.m_inFlightEndpointVolume); }
+ }
+
+ void miniThemePersistsIndependently(){
+  QTemporaryDir directory; QVERIFY(directory.isValid());
+  QSettings::setDefaultFormat(QSettings::IniFormat); QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,directory.path());
+  QCoreApplication::setOrganizationName("YaMusicAudioOutputTest"); QCoreApplication::setApplicationName("AudioOutputTest"); QSettings().clear();
+  { ThemeController theme; QCOMPARE(theme.miniTheme(),0); QVERIFY(!theme.darkTheme());
+    QSignalSpy changed(&theme,&ThemeController::miniThemeChanged);
+    theme.setMiniTheme(3); theme.setDarkTheme(true); QCOMPARE(theme.miniTheme(),3);
+    theme.setMiniTheme(-1); theme.setMiniTheme(7); theme.setMiniTheme(3); QCOMPARE(changed.count(),1);
+    QSettings().sync(); }
+  { ThemeController restored; QCOMPARE(restored.miniTheme(),3); QVERIFY(restored.darkTheme());
+    restored.setDarkTheme(false); QCOMPARE(restored.miniTheme(),3); }
+  QSettings().setValue("theme/mini",42); ThemeController invalid; QCOMPARE(invalid.miniTheme(),0);
+ }
+ void miniThemeMigrationAndAllStyles(){
+  QTemporaryDir directory; QVERIFY(directory.isValid());
+  QSettings::setDefaultFormat(QSettings::IniFormat); QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,directory.path());
+  QCoreApplication::setOrganizationName("YaMusicAudioOutputTest"); QCoreApplication::setApplicationName("AudioOutputTest");
+  for(int old=0;old<=4;++old){
+    QSettings settings; settings.clear(); settings.setValue("theme/mini",old); settings.sync();
+    ThemeController migrated; QCOMPARE(migrated.miniTheme(),old==4?3:old);
+    QCOMPARE(settings.value("theme/miniStyleVersion").toInt(),1);
+  }
+  for(int style=0;style<=6;++style){
+    { ThemeController theme; theme.setMiniTheme(style); theme.setDarkTheme(true); QSettings().sync(); }
+    ThemeController restored; QCOMPARE(restored.miniTheme(),style); QVERIFY(restored.darkTheme());
+  }
+ }
+ void miniMeterModePersistsIndependently(){
+  QTemporaryDir directory; QVERIFY(directory.isValid());
+  QSettings::setDefaultFormat(QSettings::IniFormat); QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,directory.path());
+  QCoreApplication::setOrganizationName("YaMusicAudioOutputTest"); QCoreApplication::setApplicationName("AudioOutputTest"); QSettings().clear();
+  { ThemeController theme; QCOMPARE(theme.miniMeterMode(),0);
+    QSignalSpy changed(&theme,&ThemeController::miniMeterModeChanged);
+    theme.setMiniTheme(4); theme.setMiniMeterMode(2); theme.setMiniMeterMode(2); theme.setMiniMeterMode(-1); theme.setMiniMeterMode(3);
+    QCOMPARE(changed.count(),1); QCOMPARE(theme.miniMeterMode(),2); QSettings().sync(); }
+  { ThemeController restored; QCOMPARE(restored.miniMeterMode(),2); restored.setMiniTheme(0); QCOMPARE(restored.miniMeterMode(),2); }
+  QSettings().setValue("theme/miniMeterMode",99); ThemeController invalid; QCOMPARE(invalid.miniMeterMode(),0);
+ }
+ void preferencesPersistWithoutNativeDiscovery(){
+  QTemporaryDir directory; QVERIFY(directory.isValid());
+  QSettings::setDefaultFormat(QSettings::IniFormat); QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,directory.path());
+  QCoreApplication::setOrganizationName("YaMusicAudioOutputTest"); QCoreApplication::setApplicationName("AudioOutputTest"); QSettings().clear();
+  {
+   PlayerService player(nullptr,false,true); QCOMPARE(player.volume(),1.0f);
+   player.setVolume(0.375f); player.setPreferredOutputId("native:13:test:1:1"); QCOMPARE(player.volume(),1.0f);
+   player.setPreferredOutputId({}); QCOMPARE(player.volume(),0.375f);
+   AudioQualityController quality; QVERIFY(quality.mp3WarningEnabled()); QVERIFY(!quality.mp3FallbackEnabled());
+   quality.setMp3WarningEnabled(false); quality.setMp3FallbackEnabled(true);
+   QSettings().sync();
+  }
+  {
+   PlayerService player(nullptr,false,true); QCOMPARE(player.volume(),0.375f);
+   AudioQualityController quality; QVERIFY(!quality.mp3WarningEnabled()); QVERIFY(quality.mp3FallbackEnabled());
+   player.setVolume(0.0f); QSettings().sync();
+  }
+  PlayerService silent(nullptr,false,true); QCOMPARE(silent.volume(),0.0f);
+ }
  void nativeRoutePolicy(){
   PlayerService player(nullptr,false); player.setCrossfadeMs(6000);player.setNormalizationEnabled(true);
   QSignalSpy route(&player,&PlayerService::outputModeChanging);
@@ -112,5 +248,22 @@ private slots:
   }
  }
 };
-QTEST_MAIN(AudioOutputTest)
+// Exercise the actual QProcess consumer without opening hardware or using real settings.
+static int fakeEndpointVolume(const char *mode){
+  if(std::strcmp(mode,"malformed")==0){std::puts("{\"event\":\"endpoint-volume\",\"supported\":true,\"volume\":2}");std::fflush(stdout);return 0;}
+  double volume=0.4;bool muted=false;
+  auto reply=[&]{std::printf("{\"event\":\"endpoint-volume\",\"supported\":true,\"volume\":%.9g,\"muted\":%s}\n",volume,muted?"true":"false");std::fflush(stdout);};
+  reply();char line[128];
+  while(std::fgets(line,sizeof line,stdin)){
+    if(std::strncmp(line,"read",4)==0){muted=true;reply();continue;}
+    if(std::strncmp(line,"set ",4)!=0)return 1;
+    if(std::strcmp(mode,"stall")==0)QThread::msleep(10000);else QThread::msleep(200);
+    bool ok=false;volume=QByteArray(line+4).trimmed().toDouble(&ok);if(!ok)return 1;reply();
+  }
+  return 0;
+}
+int main(int argc,char **argv){
+  if(argc==3 && std::strcmp(argv[1],"--fake-endpoint-volume")==0)return fakeEndpointVolume(argv[2]);
+  QGuiApplication app(argc,argv);AudioOutputTest test;return QTest::qExec(&test,argc,argv);
+}
 #include "tst_audio_output.moc"

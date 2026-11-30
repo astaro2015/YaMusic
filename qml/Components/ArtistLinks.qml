@@ -9,6 +9,7 @@ Row {
     property var artists: []          // [{"id": ..., "name": ...}]
     property var controller
     property color baseColor: AppTheme.textSecondary
+    property color hoverColor: AppTheme.accent
     property int pixelSize: 12
 
     spacing: 0
@@ -27,6 +28,7 @@ Row {
                 entityType: "artist"
                 controller: root.controller
                 baseColor: root.baseColor
+                hoverColor: root.hoverColor
                 font.pixelSize: root.pixelSize
             }
 

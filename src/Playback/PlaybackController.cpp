@@ -168,6 +168,9 @@ PlaybackController::PlaybackController(
       m_reloadQualityOnResume = true;
     }
   });
+  connect(m_qualityController, &AudioQualityController::mp3WarningChanged, this, [this]() {
+    if(!m_qualityController->mp3WarningEnabled())m_playerService->clearUnlaunchedNativeWarning();
+  });
   connect(m_playerService, &PlayerService::sourceAboutToBeDetached, this, [this](QIODevice *device) {
     if (auto *proxy = qobject_cast<StreamProxy *>(device)) proxy->abort();
   });
@@ -968,6 +971,10 @@ void PlaybackController::cancelMp3Warning() {
 
 void PlaybackController::playMp3Warning(const QString &trackId, const QString &url) {
   cancelMp3Warning();
+  if (!m_qualityController->mp3WarningEnabled()) {
+    handleStreamUrl(trackId, url);
+    return;
+  }
   if(m_playerService->nativeOutput()){
     m_playerService->setNativeWarningPending();
     handleStreamUrl(trackId,url);
@@ -980,17 +987,22 @@ void PlaybackController::playMp3Warning(const QString &trackId, const QString &u
   syncWarningVolume();
   // MP3 fallback is normal playback, not a playback error.
   const auto started = std::make_shared<bool>(false);
-  const auto finish = [this, sound, trackId, url](bool ok) {
+  const auto finish = [this, sound, trackId, url](bool ok, bool skipped=false) {
     if (m_mp3Warning != sound) return;
     cancelMp3Warning();
     if (m_state != Loading || m_currentTrack.id != trackId || !trackAllowed(m_currentTrack) ||
         currentQuality() != "lossless" || !m_qualityController->mp3FallbackEnabled()) return;
     LosslessDiagnostics::append(QStringLiteral("MP3_WARNING_%1 id=%2")
-        .arg(ok ? QStringLiteral("FINISHED") : QStringLiteral("FAILED"), LosslessDiagnostics::field(trackId)));
+        .arg(skipped ? QStringLiteral("SKIPPED") : ok ? QStringLiteral("FINISHED") : QStringLiteral("FAILED"), LosslessDiagnostics::field(trackId)));
     // A failed notification is logged above; it must not interrupt playback.
     // Never block music indefinitely if the notification audio device fails.
     handleStreamUrl(trackId, url);
   };
+  // Bound to this sound instance; cancelled/replaced warnings cannot release
+  // an old URL. Disabling only the warning does not disable MP3 fallback.
+  connect(m_qualityController, &AudioQualityController::mp3WarningChanged, sound, [this, finish]() {
+    if(!m_qualityController->mp3WarningEnabled())finish(true,true);
+  });
   connect(sound, &QSoundEffect::playingChanged, this, [sound, started, finish]() {
     if (sound->isPlaying()) *started = true;
     else if (*started) finish(sound->status() != QSoundEffect::Error);

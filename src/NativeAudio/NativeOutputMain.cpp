@@ -4,6 +4,8 @@
 #include "ExclusiveOptions.h"
 #include "WasapiFormat.h"
 #include "LocalPcm.h"
+#include "LevelMeter.h"
+#include "../Player/EndpointVolume.h"
 #include <array>
 #include <numbers>
 #include "NativeLifecycle.h"
@@ -22,6 +24,8 @@
 #include <QThread>
 #include <portaudio.h>
 #include <pa_win_wasapi.h>
+#include <windows.h>
+#include <mmdeviceapi.h>
 static_assert(paWASAPI == 13, "Persisted WASAPI output ID must match PlayerService");
 extern "C" {
 #include <libavformat/avformat.h>
@@ -38,6 +42,7 @@ extern "C" {
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <cmath>
 #include <stdexcept>
@@ -74,6 +79,17 @@ QString sampleFormatName(PaSampleFormat f) {
 void avCheck(int e, const char *context) { if(e<0) { char b[AV_ERROR_MAX_STRING_SIZE]{}; av_strerror(e,b,sizeof b); fail(QString::fromLatin1(context)+": "+QString::fromUtf8(b)); } }
 struct PortAudio : NativeAudio::NonCopyable { PortAudio(){paCheck(Pa_Initialize());} ~PortAudio(){const auto e=Pa_Terminate();if(e!=paNoError)std::fprintf(stderr,"PortAudio terminate: %d\n",int(e));} };
 struct Device { QString id,title; PaDeviceIndex index; PaHostApiTypeId host; };
+QString endpointId(const Device &d) {
+    if(d.host!=paWASAPI) return {};
+    void *raw=nullptr;
+    if(PaWasapi_GetIMMDevice(d.index,&raw)!=paNoError || !raw) return {};
+    // PortAudio owns the IMMDevice. GetId returns a CoTaskMemFree-owned string.
+    LPWSTR id=nullptr;
+    const HRESULT hr=static_cast<IMMDevice*>(raw)->GetId(&id);
+    const QString result=SUCCEEDED(hr)&&id ? QString::fromWCharArray(id) : QString();
+    if(id)CoTaskMemFree(id);
+    return result;
+}
 QList<Device> devices(QStringList *ambiguous = nullptr) {
     QList<Device> result; QHash<QString,int> totals;
     const auto count=Pa_GetDeviceCount(); if(count<0) paCheck(count);
@@ -132,8 +148,23 @@ struct Input : NativeAudio::NonCopyable {
 struct Output : NativeAudio::NonCopyable {
     std::unique_ptr<NativeAudio::PcmRing> ring; PaStream *stream=nullptr;
     std::atomic<bool> eof{false}; std::atomic<uint64_t> underrun{0},hostUnderflow{0};
+    static_assert(std::atomic<uint64_t>::is_always_lock_free);
+    AudioMeter::Mailbox meter;
+    AudioMeter::Envelope meterEnvelope; // callback thread only
+    std::uint64_t meterTokenSeen=0;
+    std::array<HANDLE,3> meterEvents{}; // borrowed from main, outlive this stream
+    void refreshMeter() noexcept {
+        int selected=-1;
+        if(music)for(int i=0;i<3;++i){
+            if(meterEvents[i] && WaitForSingleObject(meterEvents[i],0)==WAIT_OBJECT_0){
+                if(selected>=0){selected=-1;break;} // inconsistent transition: fail closed
+                selected=i;
+            }
+        }
+        meter.select(selected);
+    }
     int rate=0,channels=0,bytes=0,validBits=0; bool started=false; bool music=true; qint64 startMs=0, sourceDurationMs=0;
-    bool testOnly=false, floatFormat=false; QString mode;
+    bool testOnly=false, floatFormat=false; bool exactLosslessInteger=false; QString mode;
     uint64_t checkedFrames=0;
     size_t prefillFrames=0,capacityFrames=0; double outputLatencyMs=-1;
     QCryptographicHash decodedHash{QCryptographicHash::Sha256};
@@ -172,6 +203,12 @@ struct Output : NativeAudio::NonCopyable {
         if(!frameBytes || frames>SIZE_MAX/frameBytes || !s.ring) return paAbort;
         const auto result=s.ring->pull(std::span(static_cast<unsigned char*>(out),size_t(frames)*frameBytes),frames);
         if(!result) return paAbort;
+        const auto meterToken=s.meter.token();
+        if(AudioMeter::Mailbox::enabled(meterToken) && *result>0){
+            const auto format=s.floatFormat?AudioMeter::Format::F32:s.bytes==2?AudioMeter::Format::S16:s.bytes==3?AudioMeter::Format::S24:AudioMeter::Format::S32;
+            if(s.meterTokenSeen!=meterToken){s.meterEnvelope.reset();s.meterTokenSeen=meterToken;}
+            s.meter.publishLatest(meterToken,s.meterEnvelope.update(std::span(static_cast<const unsigned char*>(out),*result*frameBytes),unsigned(s.channels),format,unsigned(s.rate),static_cast<AudioMeter::Mode>(AudioMeter::Mailbox::modeOf(meterToken))));
+        }
         const bool ended=s.eof.load(std::memory_order_acquire);
         const auto status=NativeAudio::classifyPull(frames,*result,ended,ended ? s.ring->available() : 0);
         if(status.missingFrames) s.underrun.fetch_add(status.missingFrames,std::memory_order_relaxed);
@@ -212,10 +249,18 @@ struct Output : NativeAudio::NonCopyable {
         }
         fail(QString("%1 %2 Hz/%3 ch: %4").arg(mode).arg(r).arg(ch).arg(attempts.join("; ")));
     }
-    void start(){ if(started)return;const auto initialFrames=ring->available();const auto e=Pa_StartStream(stream);if(e!=paNoError)fail(QString("Start %1 Hz / %2 ch / %3-in-%4 bits: ").arg(rate).arg(channels).arg(validBits).arg(bytes*8)+paErrorDetails(e));started=true;clock.start();playbackElapsed.start();if(music)report({{"event","started"},{"durationMs",double(sourceDurationMs)},{"rate",rate},{"channels",channels},{"containerBits",bytes*8},{"requestedValidBits",validBits},{"format",floatFormat?"float":"integer"},{"mode",mode},{"driverLatencyMs",outputLatencyMs},{"ringFrames",double(capacityFrames)},{"prefillFrames",double(initialFrames)},{"requestedTiming",options.polling?"polling":"event"},{"requestedLatencyMs",options.latency},{"actualRate",actualRate},{"actualChannels",actualChannels},{"actualContainerBits",actualBits},{"actualValidBits",actualValid},{"actualTag",actualTag},{"formatQueryResult",formatResult},{"hostBufferFrames",double(hostFrames)}}); }
+    void start(){ if(started)return;refreshMeter();const auto initialFrames=ring->available();const auto e=Pa_StartStream(stream);if(e!=paNoError)fail(QString("Start %1 Hz / %2 ch / %3-in-%4 bits: ").arg(rate).arg(channels).arg(validBits).arg(bytes*8)+paErrorDetails(e));started=true;clock.start();playbackElapsed.start();if(music)report({{"event","started"},{"durationMs",double(sourceDurationMs)},{"rate",rate},{"channels",channels},{"containerBits",bytes*8},{"requestedValidBits",validBits},{"exactLosslessInteger",exactLosslessInteger},{"format",floatFormat?"float":"integer"},{"mode",mode},{"driverLatencyMs",outputLatencyMs},{"ringFrames",double(capacityFrames)},{"prefillFrames",double(initialFrames)},{"requestedTiming",options.polling?"polling":"event"},{"requestedLatencyMs",options.latency},{"actualRate",actualRate},{"actualChannels",actualChannels},{"actualContainerBits",actualBits},{"actualValidBits",actualValid},{"actualTag",actualTag},{"formatQueryResult",formatResult},{"hostBufferFrames",double(hostFrames)}}); }
     void progress(bool force=false){
         if(!started||!music)return;
-        if(force||clock.elapsed()>=100){clock.restart();report({{"event","position"},{"ms",double(startMs+qint64(ring->consumed()*1000/uint64_t(rate)))},{"underrun",double(underrun.load())},{"hostEvents",double(hostUnderflow.load())},{"elapsedMs",double(playbackElapsed.elapsed())},{"consumedFrames",double(ring->consumed())}});}
+        if(force||clock.elapsed()>=100){
+            clock.restart();refreshMeter();
+            QJsonObject position{{"event","position"},{"ms",double(startMs+qint64(ring->consumed()*1000/uint64_t(rate)))},{"underrun",double(underrun.load())},{"hostEvents",double(hostUnderflow.load())},{"elapsedMs",double(playbackElapsed.elapsed())},{"consumedFrames",double(ring->consumed())}};
+            if(AudioMeter::Mailbox::enabled(meter.token())) {
+                const auto packed=meter.take();
+                if(packed&AudioMeter::valid){const auto level=AudioMeter::unpack(packed);position.insert("meterValid",true);position.insert("meterMode",AudioMeter::Mailbox::modeOf(meter.token()));position.insert("meterL",double(level.left));position.insert("meterR",double(level.right));}
+            }
+            report(position);
+        }
     }
     void push(std::span<const unsigned char> buffer,size_t frames){
         const size_t frameBytes=size_t(channels)*bytes;
@@ -240,7 +285,7 @@ struct Output : NativeAudio::NonCopyable {
 struct Swr : NativeAudio::NonCopyable { SwrContext *p=nullptr; ~Swr(){swr_free(&p);} };
 struct Frame : NativeAudio::NonCopyable { AVFrame *p=av_frame_alloc(); ~Frame(){av_frame_free(&p);} };
 struct Packet : NativeAudio::NonCopyable { AVPacket *p=av_packet_alloc(); ~Packet(){av_packet_free(&p);} };
-void playFile(const Device &dev,const QString &path,qint64 seekMs,bool music,int checkWidth=0,NativeAudio::ExclusiveOptions options={},qint64 cueStart=-1,qint64 cueEnd=-1){
+void playFile(const Device &dev,const QString &path,qint64 seekMs,bool music,int checkWidth=0,NativeAudio::ExclusiveOptions options={},qint64 cueStart=-1,qint64 cueEnd=-1,std::array<HANDLE,3> meterEvents={}){
     auto in=std::make_unique<Input>(path);int index=in->open(); auto *c=in->codec;
     bool timestampSeek=false;
     // Seek to a point before the target, then trim decoded frames by PTS.
@@ -289,7 +334,13 @@ void playFile(const Device &dev,const QString &path,qint64 seekMs,bool music,int
     }
     const auto range=NativeAudio::localRange(rate,seekMs,cueStart,cueEnd);
     if(!range)fail("Invalid local sample range");
-    Output out;out.music=music;out.startMs=seekMs;
+    Output out;out.music=music;out.startMs=seekMs;out.meterEvents=meterEvents;
+    // Not all PCM-named codecs are lossless (e.g. mu-law, A-law); WavPack may be hybrid.
+    const bool linearPcm = c->codec_id==AV_CODEC_ID_PCM_U8 || c->codec_id==AV_CODEC_ID_PCM_S16LE ||
+        c->codec_id==AV_CODEC_ID_PCM_S16BE || c->codec_id==AV_CODEC_ID_PCM_S24LE ||
+        c->codec_id==AV_CODEC_ID_PCM_S24BE || c->codec_id==AV_CODEC_ID_PCM_S32LE || c->codec_id==AV_CODEC_ID_PCM_S32BE;
+    out.exactLosslessInteger=integerCodec && integerType && (c->codec_id==AV_CODEC_ID_FLAC ||
+        c->codec_id==AV_CODEC_ID_APE || c->codec_id==AV_CODEC_ID_ALAC || linearPcm);
     const auto *durationStream=in->fmt->streams[index];
     const auto durationMs=durationStream->duration>0 ? av_rescale_q(durationStream->duration,durationStream->time_base,AVRational{1,1000}) :
       (in->fmt->duration>0 ? av_rescale_q(in->fmt->duration,AVRational{1,AV_TIME_BASE},AVRational{1,1000}) : 0);
@@ -399,8 +450,51 @@ int main(int argc,char **argv){
             qint64 start=-1,end=-1;if(args.size()==7){bool a=false,b=false;start=args[5].toLongLong(&a);end=args[6].toLongLong(&b);if(!a||!b||start<0)fail("Invalid CUE range");}
             playFile(Device{},args[2],ms,true,width,{},start,end);return 0;
         }
+        // A persistent, independent COM process: no PortAudio stream or Qt GUI
+        // is created. The parent owns a watchdog and can terminate a stuck driver.
+        if((args.size()==3 || args.size()==4) && args[1]=="--endpoint-volume"){
+            std::optional<float> restore;
+            if(args.size()==4){bool ok=false;const auto v=args[3].toFloat(&ok);if(!ok||!EndpointVolume::valid(v))fail("Invalid endpoint volume");restore=v;}
+            EndpointVolume::Session session;
+            auto send=[&](const std::optional<EndpointVolume::Snapshot> &snap){
+                if(!snap){report({{"event","endpoint-volume"},{"supported",false}});return false;}
+                QJsonObject msg{{"event","endpoint-volume"},{"supported",true},{"volume",double(snap->level)}};
+                if(snap->hardwareMute)msg.insert("muted",*snap->hardwareMute);
+                report(msg);return true;
+            };
+            if(!session.open(args[2])){send({});return 0;}
+            if(!send(session.access(restore,true)))return 0;
+            char input[128];
+            while(std::fgets(input,sizeof input,stdin)){
+                if(!std::strchr(input,'\n'))fail("Invalid endpoint command length");
+                const QString cmd=QString::fromLatin1(input).trimmed();
+                if(cmd=="read"){if(!send(session.access()))return 0;continue;}
+                if(cmd.startsWith("set ")){bool ok=false;const auto v=cmd.mid(4).toFloat(&ok);if(!ok||!EndpointVolume::valid(v))fail("Invalid endpoint volume command");if(!send(session.access(v)))return 0;continue;}
+                fail("Unknown endpoint command");
+            }
+            return 0;
+        }
         PortAudio pa;
-        if(args.size()==2 && args[1]=="--list") {QJsonArray rows;QStringList ambiguous;for(const auto &d:devices(&ambiguous))rows.append(QJsonObject{{"id",d.id},{"title",d.title}});report({{"event","devices"},{"items",rows},{"ambiguous",QJsonArray::fromStringList(ambiguous)}});return 0;}
+        if(args.size()==2 && args[1]=="--list") {QJsonArray rows;QStringList ambiguous;for(const auto &d:devices(&ambiguous))rows.append(QJsonObject{{"id",d.id},{"title",d.title},{"endpointId",endpointId(d)}});report({{"event","devices"},{"items",rows},{"ambiguous",QJsonArray::fromStringList(ambiguous)}});return 0;}
+        // Optional endpoint guard for playback selected through discovery, never resolve by name alone when controlling volume.
+        struct MeterEvents { std::array<HANDLE,3> handles{}; ~MeterEvents(){for(auto handle:handles)if(handle)CloseHandle(handle);} } meterEvents;
+        if(args.size()>=2 && args[args.size()-2]=="--meter-events") {
+            const auto name=args.last();args.removeLast();args.removeLast();
+            if(args.size()<2 || args[1]!="--play" || !name.startsWith("Local\\YaMusic-meter-") || name.size()>100)fail("Invalid meter event");
+            // Fail closed: playback remains available with no metering if the event is unavailable.
+            bool complete=true;
+            for(int i=0;i<3;++i){
+                const QString eventName=name+QStringLiteral("-")+QString::number(i);
+                meterEvents.handles[i]=OpenEventW(SYNCHRONIZE,FALSE,reinterpret_cast<LPCWSTR>(eventName.utf16()));
+                if(!meterEvents.handles[i]){complete=false;break;}
+            }
+            if(!complete)for(auto &handle:meterEvents.handles){if(handle)CloseHandle(handle);handle=nullptr;}
+        }
+        QString expectedEndpoint;
+        if(args.size()>=2 && args[args.size()-2]=="--endpoint") {
+            expectedEndpoint=args.last();args.removeLast();args.removeLast();
+            if(expectedEndpoint.isEmpty() || args.size()<2 || (args[1]!="--play" && args[1]!="--tone"))fail("Invalid endpoint guard");
+        }
         NativeAudio::ExclusiveOptions options;
         auto parseOptions=[&](int i){
             bool a=false,b=false;
@@ -412,6 +506,7 @@ int main(int argc,char **argv){
             parseOptions(4);bool ok=false;const int rate=args[3].toInt(&ok);
             if(!ok||!(rate==44100||rate==48000||rate==88200||rate==96000||rate==192000))fail("Invalid tone rate");
             for(const auto &d:devices())if(d.id==args[2]&&d.host==paWASAPI){
+                if(expectedEndpoint.isEmpty() || endpointId(d)!=expectedEndpoint)fail("Selected WASAPI tone endpoint changed; refresh devices");
                 Output out;out.options=options;
                 QList<PaSampleFormat> formats={paInt16,paInt24,paInt32,paCustomFormat};
                 if(options.pcm)formats={options.pcm==16?paInt16:options.pcm==24?paInt24:options.pcm==2432?paCustomFormat:paInt32};
@@ -431,8 +526,9 @@ int main(int argc,char **argv){
         qint64 cueStart=-1,cueEnd=-1;if(args.size()==11){bool a=false,b=false;cueStart=args[9].toLongLong(&a);cueEnd=args[10].toLongLong(&b);if(!a||!b||cueStart<0)fail("Invalid CUE range");}
         bool ok=false;auto ms=args[4].toLongLong(&ok);if(!ok||ms<0||ms>86400000||!QFileInfo(args[3]).isFile())fail("Invalid local source or position");
         for(const auto &d:devices())if(d.id==args[2]){
+            if(!expectedEndpoint.isEmpty() && endpointId(d)!=expectedEndpoint)fail("Selected WASAPI endpoint changed; refresh devices");
             if(args[5]=="warning"&&ms==0){try{playFile(d,":/native/mp3-warning.wav",0,false,0,options);report({{"event","warning_finished"}});}catch(...){report({{"event","warning_failed"}});}}
-            playFile(d,args[3],ms,true,0,options,cueStart,cueEnd);report({{"event","done"}});return 0;
+            playFile(d,args[3],ms,true,0,options,cueStart,cueEnd,meterEvents.handles);report({{"event","done"}});return 0;
         }
         fail("Selected native device is unavailable");
     }catch(const std::exception &e){report({{"event","error"},{"message",QString::fromUtf8(e.what())}});return 1;}

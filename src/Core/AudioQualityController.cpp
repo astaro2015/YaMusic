@@ -16,6 +16,7 @@ AudioQualityController::AudioQualityController(QObject *parent) : QObject(parent
   m_quality = normalize(stored);
   m_mp3FallbackEnabled = settings.value("audio/mp3FallbackEnabled", false).toBool();
 
+  m_mp3WarningEnabled = settings.value("audio/mp3WarningEnabled", true).toBool();
   m_censorBypass =
       settings.value(QString::fromLatin1(kCensorBypassKey), false).toBool();
 
@@ -52,6 +53,13 @@ void AudioQualityController::setMp3FallbackEnabled(bool enabled) {
   m_mp3FallbackEnabled = enabled;
   QSettings().setValue("audio/mp3FallbackEnabled", enabled);
   emit mp3FallbackChanged();
+}
+
+void AudioQualityController::setMp3WarningEnabled(bool enabled) {
+  if (m_mp3WarningEnabled == enabled) return;
+  m_mp3WarningEnabled = enabled;
+  QSettings().setValue("audio/mp3WarningEnabled", enabled);
+  emit mp3WarningChanged();
 }
 
 QString AudioQualityController::normalize(const QString &quality) {

@@ -71,7 +71,7 @@ class ButtonStyle(unittest.TestCase):
                       'AppTheme.textPrimary', 'AppTheme.textSecondary',
                       'control.checked', 'control.visualFocus', 'Text.Wrap', 'Qt.StrongFocus']:
             self.assertIn(token, code)
-        self.assertEqual(read('qml/Pages/SettingsPage.qml').count('ModernCheckBox {'), 15)
+        self.assertEqual(read('qml/Pages/SettingsPage.qml').count('ModernCheckBox {'), 18)
         self.assertIn('Components/ModernCheckBox.qml', read('CMakeLists.txt'))
         self.assertIn('get_filename_component(_name "${_file}" NAME_WE)', read('CMakeLists.txt'))
         self.assertIn('${_name} 1.0 ${_rel}', read('CMakeLists.txt'))
@@ -86,7 +86,8 @@ class ButtonStyle(unittest.TestCase):
                       'AppTheme.textPrimary', 'AppTheme.textDisabled', 'control.visualFocus',
                       'control.delegateModel', 'control.textAt(index)', 'Qt.StrongFocus']:
             self.assertIn(token, code)
-        self.assertEqual(read('qml/Pages/SettingsPage.qml').count('ModernComboBox {'), 6)
+        self.assertEqual(read('qml/Pages/SettingsPage.qml').count('ModernComboBox {'), 8)
+        self.assertIn('objectName: "miniThemeSelector"', read('qml/Pages/SettingsPage.qml'))
         self.assertIn('Components/ModernComboBox.qml', read('CMakeLists.txt'))
         self.assertIn('get_filename_component(_name "${_file}" NAME_WE)', read('CMakeLists.txt'))
         self.assertIn('${_name} 1.0 ${_rel}', read('CMakeLists.txt'))

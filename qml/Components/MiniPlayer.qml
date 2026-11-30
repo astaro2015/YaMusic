@@ -14,8 +14,63 @@ Window {
 
     property var controller
 
-    width: 400
-    height: 134
+    readonly property int miniTheme: root.hasController && root.controller.themeController
+        ? Number(root.controller.themeController.miniTheme || 0) : 0
+    readonly property bool meterMode: miniTheme >= 3 && miniTheme <= 6
+    readonly property int meterAlgorithm: root.hasController && root.controller.themeController
+        ? Number(root.controller.themeController.miniMeterMode || 0) : 0
+    readonly property string meterAlgorithmLabel: meterAlgorithm === 1 ? "Peak" : meterAlgorithm === 2 ? "VU/RMS" : "RMS"
+    onMeterAlgorithmChanged: meterValues = []
+    readonly property color miniPanel: miniTheme === 3 ? "#302a21" : miniTheme === 4 ? "#101011" : miniTheme === 5 ? "#080a0b" : miniTheme === 6 ? "#201a14" : miniTheme === 1 ? "#e6e9ef" : miniTheme === 2 ? "#1e2030" : AppTheme.panel
+    readonly property color miniText: miniTheme === 3 ? "#f2dfb6" : miniTheme === 4 ? "#e6e3db" : miniTheme === 5 ? "#d5e9f1" : miniTheme === 6 ? "#f4dfb9" : miniTheme === 1 ? "#4c4f69" : miniTheme === 2 ? "#cad3f5" : AppTheme.textPrimary
+    readonly property color miniSecondary: miniTheme === 3 ? "#cbb78f" : miniTheme === 4 ? "#bbb8ad" : miniTheme === 5 ? "#94c895" : miniTheme === 6 ? "#d4b68b" : miniTheme === 1 ? "#5c5f77" : miniTheme === 2 ? "#b8c0e0" : AppTheme.textSecondary
+    readonly property color miniSurface: miniTheme === 3 ? "#534331" : miniTheme === 4 ? "#353637" : miniTheme === 5 ? "#233c42" : miniTheme === 6 ? "#5c4127" : miniTheme === 1 ? "#ccd0da" : miniTheme === 2 ? "#363a4f" : AppTheme.surface
+    readonly property color miniAccent: miniTheme === 3 ? "#d5b675" : miniTheme === 4 ? "#e1b095" : miniTheme === 5 ? "#42bcf1" : miniTheme === 6 ? "#e9ad55" : miniTheme === 1 ? "#1e66f5" : miniTheme === 2 ? "#8aadf4" : AppTheme.accent
+    readonly property color miniOnAccent: meterMode ? "#24201b" : miniTheme === 1 ? "white" : miniTheme === 2 ? "#181926" : AppTheme.accentOn
+    readonly property bool meterActive: visible && meterMode && playing && visibility !== Window.Minimized
+    readonly property bool meterRendering: meterActive && hasController && controller.miniMeterRendering === true
+    property var meterValues: []
+    property bool meterMixEstimated: false
+    function updateMeterSubscription() {
+        meterValues = []
+        if (hasController && typeof controller.setMiniMeterWindow === "function")
+            controller.setMiniMeterWindow(root, meterActive)
+
+    }
+    onMeterActiveChanged: updateMeterSubscription()
+    onMeterRenderingChanged: if (!meterRendering) meterValues = []
+    Component.onCompleted: updateMeterSubscription()
+    onControllerChanged: updateMeterSubscription()
+    onPlayingChanged: if (!playing) meterValues = []
+    onCurrentTrackIdChanged: meterValues = []
+    Timer {
+        interval: 100; repeat: true; running: root.meterRendering && root.hasController
+        onTriggered: {
+            root.meterMixEstimated = typeof root.controller.miniMeterMixEstimated === "function" && root.controller.miniMeterMixEstimated()
+            root.meterValues = typeof root.controller.miniMeterLevels === "function" ? root.controller.miniMeterLevels() : []
+        }
+    }
+    readonly property int designWidth: meterMode ? 800 : 400
+    readonly property int designHeight: meterMode ? 440 : 134
+    property rect workArea: Qt.rect(0, 0, 0, 0)
+    readonly property real fitScale: workArea.width > 0 && workArea.height > 0
+        ? Math.min(1, workArea.width / designWidth, workArea.height / designHeight) : 1
+    width: Math.floor(designWidth * fitScale)
+    height: Math.floor(designHeight * fitScale)
+    function updateWorkArea() {
+        if (hasController && typeof controller.miniWindowWorkArea === "function")
+            workArea = controller.miniWindowWorkArea(root)
+    }
+    function fitPosition() {
+        if (!visible || workArea.width <= 0 || workArea.height <= 0) return
+        x = Math.max(workArea.x, Math.min(x, workArea.x + workArea.width - width))
+        y = Math.max(workArea.y, Math.min(y, workArea.y + workArea.height - height))
+    }
+    onScreenChanged: { updateWorkArea(); Qt.callLater(fitPosition) }
+    onWidthChanged: Qt.callLater(fitPosition)
+    onHeightChanged: Qt.callLater(fitPosition)
+    onVisibleChanged: if (visible) { updateWorkArea(); Qt.callLater(fitPosition) }
+
 
     // Поверх других окон, без рамки и без кнопки в таск-баре.
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
@@ -36,17 +91,22 @@ Window {
     readonly property bool hasPlayerAccent:
         root.hasTrack &&
         root.hasController &&
+        root.controller.accentController &&
         root.controller.accentController.playerAccent !== undefined &&
         root.controller.accentController.playerAccent !== null &&
         root.controller.accentController.playerAccent.valid
 
     readonly property color playerAccent:
-        root.hasPlayerAccent
+        root.miniTheme === 0 && root.hasPlayerAccent
             ? root.controller.accentController.playerAccent
-            : AppTheme.accent
+            : root.miniAccent
 
     readonly property string currentTrackId:
         root.hasController ? String(root.controller.currentTrackId || "") : ""
+
+    readonly property bool currentTopMatch: root.hasTrack && !root.currentTrackAi && root.controller.aiTopMatched === true
+    readonly property bool currentBitPerfect: root.hasTrack && root.playing &&
+        !!root.controller.playbackSettingsController && root.controller.playbackSettingsController.bitPerfectCandidate === true
 
     readonly property bool currentTrackAi: {
         if (!root.hasController) {
@@ -93,16 +153,20 @@ Window {
     }
 
     Rectangle {
-        anchors.fill: parent
-        anchors.margins: 6
+        id: miniCard
+        objectName: "miniCard"
+        anchors.centerIn: parent
+        width: root.designWidth - 12
+        height: root.designHeight - 12
+        scale: root.fitScale
         radius: 16
 
-        color: AppTheme.panel
+        color: root.miniPanel
 
         border.width: 1
-        border.color: root.hasPlayerAccent
+        border.color: root.miniTheme === 0 && root.hasPlayerAccent
             ? Qt.rgba(root.playerAccent.r, root.playerAccent.g, root.playerAccent.b, 0.40)
-            : AppTheme.border
+            : root.miniTheme === 0 ? AppTheme.border : root.miniSurface
 
         // Непрозрачная карточка: акцент добавляем отдельным слоем,
         // чтобы окно выглядело живым, но не просвечивало насквозь.
@@ -112,7 +176,7 @@ Window {
             color: root.hasPlayerAccent
                 ? Qt.rgba(root.playerAccent.r, root.playerAccent.g, root.playerAccent.b, 0.12)
                 : "transparent"
-            visible: root.hasPlayerAccent
+            visible: root.miniTheme === 0 && root.hasPlayerAccent
             z: 0
         }
 
@@ -132,19 +196,21 @@ Window {
 
             onMouseXChanged: {
                 if (dragOffset) {
-                    root.setX(root.x + mouseX - dragOffset.x)
+                    root.setX(root.x + (mouseX - dragOffset.x) * root.fitScale)
                 }
             }
 
             onMouseYChanged: {
                 if (dragOffset) {
-                    root.setY(root.y + mouseY - dragOffset.y)
+                    root.setY(root.y + (mouseY - dragOffset.y) * root.fitScale)
                 }
             }
 
             onReleased: {
                 dragOffset = null
+                root.updateWorkArea(); root.fitPosition()
             }
+            onCanceled: dragOffset = null
         }
 
         // Диск-обложка: круглый артворк, как на карточке артиста. Используем
@@ -154,6 +220,8 @@ Window {
         // углов квадрата и шейдеров.
         Rectangle {
             id: discSlot
+            objectName: "miniDiscSlot"
+            visible: !root.meterMode
 
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
@@ -198,12 +266,12 @@ Window {
                     height: parent.height
                     radius: width / 2
                     visible: cover.status !== Image.Ready
-                    color: AppTheme.surface
+                    color: root.miniSurface
 
                     Icon {
                         anchors.centerIn: parent
                         glyph: "note"
-                        color: AppTheme.textMuted
+                        color: root.miniSecondary
                         size: 24
                         strokeWidth: 1.7
                     }
@@ -219,7 +287,7 @@ Window {
             SequentialAnimation {
                 id: spinAnim
                 loops: Animation.Infinite
-                running: root.hasTrack && root.playing
+                running: root.hasTrack && root.playing && !root.meterMode && root.visible
 
                 NumberAnimation {
                     target: spinHolder
@@ -251,31 +319,129 @@ Window {
             }
         }
 
-        // Инфо и кнопки.
-        Column {
-            anchors.left: discSlot.right
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: 14
-            anchors.rightMargin: 12
+        // Yamaha: two channels behind one glass panel, with metal rails.
+        Rectangle {
+            visible: root.miniTheme === 4
+            anchors.fill: meterRow
+            color: "#090909"; radius: 3
+            border.color: "#626461"; border.width: 1
+        }
+        Row {
+            id: meterRow
+            objectName: "miniMeterRow"
+            visible: root.meterMode
+            anchors.top: parent.top; anchors.topMargin: 12
+            anchors.left: parent.left; anchors.right: parent.right
+            anchors.leftMargin: 16; anchors.rightMargin: 16
+            height: 304; spacing: root.miniTheme === 4 ? 0 : 12
+            AnalogLevelMeter {
+                width: (meterRow.width - meterRow.spacing) / 2; height: meterRow.height
+                dialStyle: root.miniTheme; channelLabel: "LEFT"
+                available: root.meterValues.length === 2
+                level: available ? Number(root.meterValues[0]) : 0
+            }
+            AnalogLevelMeter {
+                width: (meterRow.width - meterRow.spacing) / 2; height: meterRow.height
+                dialStyle: root.miniTheme; channelLabel: "RIGHT"
+                available: root.meterValues.length === 2
+                level: available ? Number(root.meterValues[1]) : 0
+            }
+        }
+        Rectangle {
+            visible: root.miniTheme === 4
+            x: meterRow.x; y: meterRow.y
+            width: meterRow.width; height: 7
+            gradient: Gradient {
+                GradientStop { position: 0; color: "#c2c5bd" }
+                GradientStop { position: 0.35; color: "#777d78" }
+                GradientStop { position: 1; color: "#282c2b" }
+            }
+        }
+        Rectangle {
+            visible: root.miniTheme === 4
+            x: meterRow.x; y: meterRow.y + meterRow.height - height
+            width: meterRow.width; height: 7
+            gradient: Gradient {
+                GradientStop { position: 0; color: "#242725" }
+                GradientStop { position: 1; color: "#9ba198" }
+            }
+        }
+        Text {
+            id: meterStatus
+            objectName: "miniMeterStatus"
+            visible: root.meterMode
+            x: 64; y: meterRow.y + meterRow.height + 5
+            width: parent.width - 128; height: 16
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+            text: root.meterValues.length === 2 ? (root.meterMixEstimated
+                ? qsTr("Crossfade · %1 L/R · dBFS (оценка)").arg(root.meterAlgorithmLabel)
+                : qsTr("PCM · %1 L/R · dBFS").arg(root.meterAlgorithmLabel)) : qsTr("PCM · нет данных уровня")
+            color: root.miniSecondary; font.pixelSize: 11
+        }
 
-            spacing: 4
+        // Three independent columns: metadata, centered transport, right-hand volume.
+        Item {
+            id: meterControlsHost
+            objectName: "meterControlsHost"
+            visible: root.meterMode
+            x: parent.width - width - 16
+            y: transportControls.y + (transportControls.height - height) / 2
+            width: 228; height: 26
+            Item {
+                objectName: "miniVolumeRow"
+                x: parent.width - width; y: 0
+                width: 208; height: 26
+                Icon { x: 0; glyph: root.hasController && !!root.controller.playbackSettingsController && root.controller.playbackSettingsController.hardwareMuted === true ? "volumeOff" : "volume"; color: root.miniSecondary; size: 20; anchors.verticalCenter: parent.verticalCenter }
+                ModernSlider {
+                    objectName: "miniMeterVolume"
+                    x: 25; y: 0
+                    width: 136; height: 26
+                    from: 0; to: 1
+                    accentColor: root.miniAccent
+                    trackColor: root.miniSurface
+                    disabledColor: root.miniSecondary
+                    focusColor: root.miniText
+                    hoverColor: root.miniAccent
+                    enabled: root.hasController && (!root.controller.playbackSettingsController ||
+                        !root.controller.playbackSettingsController.nativeOutput ||
+                        root.controller.playbackSettingsController.hardwareVolumeAvailable === true || Number(root.controller.volume) < 1)
+                    value: root.hasController ? Number(root.controller.volume || 0) : 0
+                    onMoved: if (root.hasController && typeof root.controller.setVolume === "function") root.controller.setVolume(value)
+                }
+                Text { x: 166; width: 42; anchors.verticalCenter: parent.verticalCenter; color: root.miniSecondary; font.pixelSize: 12; text: Math.round(Number(root.hasController ? root.controller.volume || 0 : 0)*100) + "%" }
+            }
+        }
+        // Инфо и кнопки.
+        Item {
+            id: infoColumn
+            objectName: "miniInfoColumn"
+            // Fixed slots are independent of text metrics, badge visibility and theme.
+            // All coordinates are in the unscaled card's design space.
+            x: root.meterMode ? 16 : discSlot.x + discSlot.width + 14
+            width: Math.max(0, (root.meterMode ? transportControls.x - 12 : parent.width - 36) - x)
+            height: root.meterMode ? 64 : 56
+            y: root.meterMode ? progressTrack.y - 8 - height : transportControls.y - 4 - height
+            clip: true
 
             Item {
-                width: Math.max(0, parent.width - 24)
-                height: titleText.height
+                objectName: "miniTitleSlot"
+                x: 0; y: 0
+                width: parent.width
+                height: root.meterMode ? 24 : 20
+                clip: true
 
                 Text {
                     id: titleText
+                    anchors.fill: parent
+                    verticalAlignment: Text.AlignVCenter
                     textFormat: Text.PlainText
-
-                    width: parent.width
-
                     text: root.hasTrack ? root.controller.currentTrackTitle : "Нет трека"
                     color: titleMouseArea.containsMouse && titleMouseArea.enabled
-                        ? AppTheme.accent
-                        : AppTheme.textPrimary
-                    font.pixelSize: 14
+                        ? root.miniAccent
+                        : root.miniText
+                    font.pixelSize: root.meterMode ? 18 : 14
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                     maximumLineCount: 1
@@ -303,257 +469,311 @@ Window {
             }
 
             ArtistLinks {
+                objectName: "miniArtistSlot"
+                x: 0; y: root.meterMode ? 26 : 22
                 width: parent.width
-
+                height: root.meterMode ? 20 : 16
                 clip: true
 
                 artists: root.hasTrack && root.controller
                     ? root.controller.currentTrackArtists
                     : []
                 controller: root.controller
-                pixelSize: 12
-                baseColor: AppTheme.textSecondary
-            }
-
-            Badge {
-                visible: root.currentTrackAi
-                text: "AI"
-                badgeColor: AppTheme.warning
-                ToolTip.visible: aiBadgeHover.hovered
-                ToolTip.text: {
-                    if (!root.hasController) return ""
-                    root.controller.aiRevision
-                    root.controller.currentTrackId
-                    return root.controller.currentAiReason() + " — " + qsTr("отметка, не анализ звука")
-                }
-                HoverHandler { id: aiBadgeHover }
+                pixelSize: root.meterMode ? 15 : 12
+                baseColor: root.miniSecondary
+                hoverColor: root.miniAccent
             }
 
             Row {
-                width: parent.width
-                spacing: 6
-
-                Item {
-                    width: 34
-                    height: 34
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 17
-                        color: likeArea.containsMouse ? Qt.rgba(
-                            root.playerAccent.r, root.playerAccent.g, root.playerAccent.b, 0.14)
-                            : "transparent"
+                objectName: "miniBadgeSlot"
+                x: 0; y: root.meterMode ? 48 : 40
+                width: parent.width; height: 16
+                clip: true
+                spacing: 4
+                visible: root.currentTrackAi || root.currentBitPerfect || root.currentTopMatch
+                Badge {
+                    objectName: "miniTopBadge"
+                    visible: root.currentTopMatch
+                    text: "AI?"
+                    badgeColor: root.miniTheme === 0 ? AppTheme.warning : "#d8a44a"
+                    textColor: root.miniTheme === 0 ? AppTheme.backgroundPrimary : "#231a0d"
+                    ToolTip.visible: topHover.hovered
+                    ToolTip.text: qsTr("iimuzyka.top: совпадение карточки одного из исполнителей; не доказательство генерации трека, не блокирует")
+                    HoverHandler { id: topHover }
+                }
+                Badge {
+                    objectName: "bitPerfectBadge"
+                    visible: root.currentBitPerfect
+                    text: "BP*"
+                    badgeColor: root.miniTheme === 0 ? AppTheme.info : "#88bed2"
+                    textColor: root.miniTheme === 0 ? AppTheme.backgroundPrimary : "#13232a"
+                    ToolTip.visible: bpHover.hovered
+                    ToolTip.text: qsTr("Bit-perfect: целочисленный прямой тракт, формат WASAPI подтверждён, пропуски не обнаружены. Физический выход ЦАП не измерен.")
+                    HoverHandler { id: bpHover }
+                }
+                Badge {
+                    objectName: "miniAiBadge"
+                    visible: root.currentTrackAi
+                    text: "AI"
+                    badgeColor: root.miniTheme === 0 ? AppTheme.warning : "#d8a44a"
+                    textColor: root.miniTheme === 0 ? AppTheme.backgroundPrimary : "#231a0d"
+                    ToolTip.visible: aiBadgeHover.hovered
+                    ToolTip.text: {
+                        if (!root.hasController) return ""
+                        root.controller.aiRevision
+                        root.controller.currentTrackId
+                        return root.controller.currentAiReason() + " — " + qsTr("отметка, не анализ звука")
                     }
+                    HoverHandler { id: aiBadgeHover }
+                }
+            }
 
-                    Icon {
-                        anchors.centerIn: parent
+        }
 
-                        glyph: root.currentTrackLiked ? "heartFilled" : "heart"
-                        color: root.currentTrackLiked
-                            ? AppTheme.accent
-                            : AppTheme.textSecondary
-                        size: 20
-                        strokeWidth: 1.7
+        Item {
+            id: transportControls
+            objectName: "miniTransportControls"
+            // Stable parent and explicit hit rectangles, independent of positioner polish.
+            x: root.meterMode ? (parent.width - width) / 2 : infoColumn.x
+            y: progressTrack.y - (root.meterMode ? 10 : 5) - height
+            width: 196
+            height: 36
 
-                        Behavior on color {
-                            ColorAnimation { duration: 120 }
-                        }
-                    }
+            Item {
+                objectName: "miniTransportButton0"
+                x: 0; y: 1
+                width: 34
+                height: 34
 
-                    MouseArea {
-                        id: likeArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        enabled: root.hasTrack && root.controller &&
-                            root.currentTrackId.length > 0
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 17
+                    color: likeArea.containsMouse ? Qt.rgba(
+                        root.playerAccent.r, root.playerAccent.g, root.playerAccent.b, 0.14)
+                        : "transparent"
+                }
 
-                        onClicked: {
-                            if (!root.controller) {
-                                return
-                            }
-                            root.controller.toggleLike(root.currentTrackId,
-                                root.currentTrackLiked)
-                        }
-                    }
+                Icon {
+                    anchors.centerIn: parent
 
-                    PlayerTip {
-                        text: root.currentTrackLiked
-                            ? qsTr("Убрать из «Мне нравится»")
-                            : qsTr("Мне нравится")
-                        target: likeArea
+                    glyph: root.currentTrackLiked ? "heartFilled" : "heart"
+                    color: root.currentTrackLiked
+                        ? root.miniAccent
+                        : root.miniSecondary
+                    size: 20
+                    strokeWidth: 1.7
+
+                    Behavior on color {
+                        ColorAnimation { duration: 120 }
                     }
                 }
 
-                Item {
-                    width: 34
-                    height: 34
+                MouseArea {
+                    id: likeArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    enabled: root.hasTrack && root.controller &&
+                        root.currentTrackId.length > 0
 
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 17
-                        color: dislikeArea.containsMouse ? Qt.rgba(
-                            root.playerAccent.r, root.playerAccent.g, root.playerAccent.b, 0.14)
-                            : "transparent"
-                    }
-
-                    Icon {
-                        anchors.centerIn: parent
-
-                        glyph: "heartOff"
-                        color: root.currentTrackDisliked
-                            ? AppTheme.accent
-                            : AppTheme.textSecondary
-                        size: 20
-                        strokeWidth: 1.7
-
-                        Behavior on color {
-                            ColorAnimation { duration: 120 }
+                    onClicked: {
+                        if (!root.controller) {
+                            return
                         }
-                    }
-
-                    MouseArea {
-                        id: dislikeArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        enabled: root.hasTrack && root.controller &&
-                            root.currentTrackId.length > 0
-
-                        onClicked: {
-                            if (!root.controller) {
-                                return
-                            }
-                            root.controller.toggleDislike(root.currentTrackId,
-                                root.currentTrackDisliked)
-                        }
-                    }
-
-                    PlayerTip {
-                        text: root.currentTrackDisliked
-                            ? qsTr("Убрать дизлайк")
-                            : qsTr("Не нравится")
-                        target: dislikeArea
+                        root.controller.toggleLike(root.currentTrackId,
+                            root.currentTrackLiked)
                     }
                 }
 
-                Item {
-                    width: 34
-                    height: 34
+                PlayerTip {
+                    tipAccent: root.miniAccent; tipText: root.miniOnAccent
+                    text: root.currentTrackLiked
+                        ? qsTr("Убрать из «Мне нравится»")
+                        : qsTr("Мне нравится")
+                    target: likeArea
+                }
+            }
 
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 17
-                        color: prevArea.containsMouse ? Qt.rgba(
-                            root.playerAccent.r, root.playerAccent.g, root.playerAccent.b, 0.14)
-                            : "transparent"
-                    }
+            Item {
+                objectName: "miniTransportButton1"
+                x: 40; y: 1
+                width: 34
+                height: 34
 
-                    Icon {
-                        anchors.centerIn: parent
-                        glyph: "prev"
-                        color: AppTheme.textPrimary
-                        size: 22
-                        strokeWidth: 2
-                    }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 17
+                    color: dislikeArea.containsMouse ? Qt.rgba(
+                        root.playerAccent.r, root.playerAccent.g, root.playerAccent.b, 0.14)
+                        : "transparent"
+                }
 
-                    MouseArea {
-                        id: prevArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (root.controller) {
-                                root.controller.previous()
-                            }
-                        }
-                    }
+                Icon {
+                    anchors.centerIn: parent
 
-                    PlayerTip {
-                        text: qsTr("Предыдущий трек")
-                        target: prevArea
+                    glyph: "heartOff"
+                    color: root.currentTrackDisliked
+                        ? root.miniAccent
+                        : root.miniSecondary
+                    size: 20
+                    strokeWidth: 1.7
+
+                    Behavior on color {
+                        ColorAnimation { duration: 120 }
                     }
                 }
 
-                Item {
-                    width: 36
-                    height: 36
+                MouseArea {
+                    id: dislikeArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    enabled: root.hasTrack && root.controller &&
+                        root.currentTrackId.length > 0
 
-                    Rectangle {
-                        id: miniPlayBg
-                        anchors.fill: parent
-                        radius: 18
-                        color: root.playerAccent
-                    }
-
-                    Icon {
-                        anchors.centerIn: parent
-                        glyph: root.playing ? "pause" : "play"
-                        color: AppTheme.accentOn
-                        size: 16
-                    }
-
-                    MouseArea {
-                        id: playArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (!root.controller) {
-                                return
-                            }
-                            if (root.playing) {
-                                root.controller.pause()
-                            } else {
-                                root.controller.play()
-                            }
+                    onClicked: {
+                        if (!root.controller) {
+                            return
                         }
-                    }
-
-                    PlayerTip {
-                        text: root.playing
-                            ? qsTr("Пауза")
-                            : qsTr("Воспроизвести")
-                        target: playArea
+                        root.controller.toggleDislike(root.currentTrackId,
+                            root.currentTrackDisliked)
                     }
                 }
 
-                Item {
-                    width: 34
-                    height: 34
+                PlayerTip {
+                    tipAccent: root.miniAccent; tipText: root.miniOnAccent
+                    text: root.currentTrackDisliked
+                        ? qsTr("Убрать дизлайк")
+                        : qsTr("Не нравится")
+                    target: dislikeArea
+                }
+            }
 
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 17
-                        color: nextArea.containsMouse ? Qt.rgba(
-                            root.playerAccent.r, root.playerAccent.g, root.playerAccent.b, 0.14)
-                            : "transparent"
-                    }
+            Item {
+                objectName: "miniTransportButton2"
+                x: 80; y: 1
+                width: 34
+                height: 34
 
-                    Icon {
-                        anchors.centerIn: parent
-                        glyph: "next"
-                        color: AppTheme.textPrimary
-                        size: 22
-                        strokeWidth: 2
-                    }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 17
+                    color: prevArea.containsMouse ? Qt.rgba(
+                        root.playerAccent.r, root.playerAccent.g, root.playerAccent.b, 0.14)
+                        : "transparent"
+                }
 
-                    MouseArea {
-                        id: nextArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (root.controller) {
-                                root.controller.next()
-                            }
+                Icon {
+                    anchors.centerIn: parent
+                    glyph: "prev"
+                    color: root.miniText
+                    size: 22
+                    strokeWidth: 2
+                }
+
+                MouseArea {
+                    id: prevArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (root.controller) {
+                            root.controller.previous()
                         }
                     }
+                }
 
-                    PlayerTip {
-                        text: qsTr("Следующий трек")
-                        target: nextArea
+                PlayerTip {
+                    tipAccent: root.miniAccent; tipText: root.miniOnAccent
+                    text: qsTr("Предыдущий трек")
+                    target: prevArea
+                }
+            }
+
+            Item {
+                objectName: "miniTransportButton3"
+                x: 120; y: 0
+                width: 36
+                height: 36
+
+                Rectangle {
+                    id: miniPlayBg
+                    anchors.fill: parent
+                    radius: 18
+                    color: root.playerAccent
+                }
+
+                Icon {
+                    anchors.centerIn: parent
+                    glyph: root.playing ? "pause" : "play"
+                    color: root.miniOnAccent
+                    size: 16
+                }
+
+                MouseArea {
+                    id: playArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (!root.controller) {
+                            return
+                        }
+                        if (root.playing) {
+                            root.controller.pause()
+                        } else {
+                            root.controller.play()
+                        }
                     }
+                }
+
+                PlayerTip {
+                    tipAccent: root.miniAccent; tipText: root.miniOnAccent
+                    text: root.playing
+                        ? qsTr("Пауза")
+                        : qsTr("Воспроизвести")
+                    target: playArea
+                }
+            }
+
+            Item {
+                objectName: "miniTransportButton4"
+                x: 162; y: 1
+                width: 34
+                height: 34
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 17
+                    color: nextArea.containsMouse ? Qt.rgba(
+                        root.playerAccent.r, root.playerAccent.g, root.playerAccent.b, 0.14)
+                        : "transparent"
+                }
+
+                Icon {
+                    anchors.centerIn: parent
+                    glyph: "next"
+                    color: root.miniText
+                    size: 22
+                    strokeWidth: 2
+                }
+
+                MouseArea {
+                    id: nextArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (root.controller) {
+                            root.controller.next()
+                        }
+                    }
+                }
+
+                PlayerTip {
+                    tipAccent: root.miniAccent; tipText: root.miniOnAccent
+                    text: qsTr("Следующий трек")
+                    target: nextArea
                 }
             }
         }
@@ -561,6 +781,7 @@ Window {
         // Прогресс-бар воспроизведения.
         Rectangle {
             id: progressTrack
+            objectName: "miniProgressTrack"
 
             anchors.left: parent.left
             anchors.right: parent.right
@@ -569,10 +790,10 @@ Window {
             anchors.rightMargin: 12
             anchors.bottomMargin: 8
 
-            height: 3
+            height: root.meterMode ? 4 : 3
             radius: 1.5
 
-            color: AppTheme.surface
+            color: root.miniSurface
 
             Rectangle {
                 anchors.left: parent.left
@@ -612,18 +833,19 @@ Window {
 
         // Кнопка в правом верхнем углу: переход в большое окно.
         Item {
+            objectName: "miniExpandButton"
             anchors.top: parent.top
             anchors.right: parent.right
-            anchors.topMargin: 6
-            anchors.rightMargin: 6
+            anchors.topMargin: root.meterMode ? 316 : 6
+            anchors.rightMargin: root.meterMode ? 16 : 6
 
             width: 24
-            height: 24
+            height: root.meterMode ? 20 : 24
 
             Icon {
                 anchors.centerIn: parent
                 glyph: "expand"
-                color: expandArea.containsMouse ? AppTheme.textPrimary : AppTheme.textMuted
+                color: expandArea.containsMouse ? root.miniText : root.miniSecondary
                 size: 16
                 strokeWidth: 1.8
             }
@@ -637,6 +859,7 @@ Window {
             }
 
             PlayerTip {
+                tipAccent: root.miniAccent; tipText: root.miniOnAccent
                 text: qsTr("Открыть в окне плеера")
                 target: expandArea
                 alignRight: true

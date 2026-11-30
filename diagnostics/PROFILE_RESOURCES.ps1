@@ -8,9 +8,9 @@ if($ProcessId -eq 0){
  $ProcessId=$candidates[0].Id
 }
 $p=Get-Process -Id $ProcessId
-if($p.ProcessName -ne 'YaMusic'){throw 'Not a YaMusic process'}
+if($p.ProcessName -notin @('YaMusic','YaMusicNativeAudio')){throw 'Not a YaMusic runtime or native helper process'}
 $started=$p.StartTime
-if(!$Log){$dir=Split-Path -Parent $p.Path;if((Split-Path -Leaf $dir) -eq 'bin' -and (Split-Path -Leaf (Split-Path -Parent $dir)) -eq 'runtime'){$dir=Split-Path -Parent (Split-Path -Parent $dir)};$Log=Join-Path $dir ('YaMusic-resources-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.csv')}
+if(!$Log){$dir=Split-Path -Parent $p.Path;if((Split-Path -Leaf $dir) -eq 'bin' -and (Split-Path -Leaf (Split-Path -Parent $dir)) -eq 'runtime'){$dir=Split-Path -Parent (Split-Path -Parent $dir)};$Log=Join-Path $dir ('YaMusic-resources-'+$p.ProcessName+'-'+$ProcessId+'-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.csv')}
 if(Test-Path -LiteralPath $Log){throw 'Log already exists'}
 $clock=[Diagnostics.Stopwatch]::StartNew();$lastT=0.0;$lastCpu=$p.TotalProcessorTime.TotalSeconds
 $rows=0

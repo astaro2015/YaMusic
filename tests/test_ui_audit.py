@@ -32,6 +32,42 @@ class UiAudit(unittest.TestCase):
         self.assertIn('(mainRow.width - mainRow.spacing) * 0.58', player)
         self.assertIn('mainRow.width - playerPanel.width - mainRow.spacing', player)
 
+    def test_top_directory_bounded_current_track_queue(self):
+        controller = read('src/Core/AppController.cpp')
+        timer = controller.split('connect(&m_aiTopTimer',1)[1].split('// Скрытие AI-треков',1)[0]
+        self.assertIn('track.artists.at(m_aiTopIndex)', timer)
+        self.assertIn('qMin<qsizetype>(track.artists.size(),16)', timer)
+        self.assertIn('generation!=m_aiTopGeneration', timer)
+        self.assertIn('m_aiTopTimer.start(m_aiService->topRetryDelayMs())', timer)
+        manual = controller.split('void AppController::checkAiTopArtist()',1)[1].split('QString AppController::aiDatabaseStatus',1)[0]
+        self.assertIn('m_aiTopManual=true;m_aiTopTimer.start(0)', manual)
+        self.assertIn('track.isLocal()', manual)
+        self.assertIn('m_topResults.size()>=1024', read('src/Yandex/Catalog/AiService.cpp'))
+
+    def test_top_directory_persistent_cache_and_precheck(self):
+        service = read('src/Yandex/Catalog/AiService.cpp')
+        cache = read('src/Yandex/Catalog/AiTopCache.h')
+        controller = read('src/Core/AppController.cpp')
+        self.assertIn('settings.value("content/aiTopPrefetch",false)', service)
+        self.assertIn('if(it->matched&&AiTopCache::fresh(it->checkedAt,now))', service)
+        self.assertIn('QSaveFile file(path)', cache)
+        self.assertIn('out.swap(entries)', cache)
+        self.assertIn('epoch!=m_topEpoch||m_topReply.data()!=reply', service)
+        self.assertIn('if(http==429||http==503)', service)
+        self.assertIn('m_topBackoff.elapsed()<m_topBackoffMs', service)
+        self.assertIn('m_aiService->topAutoEnabled()&&m_aiService->topPrefetchEnabled()', controller)
+        self.assertIn('qMin<qsizetype>(next.artists.size(),4)', controller)
+        self.assertIn('++m_aiTopPrefetchIndex', controller)
+        self.assertIn('!next.isLocal()&&!isLocalTrackId(next.id)', controller)
+        self.assertIn('m_topResults.clear();m_topExpiry.stop()', service)
+        self.assertIn('clearAiTopCache()', read('qml/Pages/SettingsPage.qml'))
+
+    def test_retry_after_uses_uniform_integer_types(self):
+        cache = read("src/Yandex/Catalog/AiTopCache.h")
+        self.assertIn("#include <algorithm>", cache)
+        self.assertIn("std::clamp(seconds, qint64{5}, qint64{86400})", cache)
+        self.assertNotIn("qBound<qint64>", cache)
+
     def test_registered_source_inventory(self):
         cmake = read('CMakeLists.txt')
         registered = re.findall(r'"\$\{YAMUSIC_QML_ROOT\}/([^"\n]+\.qml)"', cmake)

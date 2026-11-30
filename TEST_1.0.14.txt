@@ -1,7 +1,0 @@
-YaMusic 1.0.14 — фактические результаты
-Вход: архив 1.0.13, SHA-256 всех 399 файлов PASS.
-Windows 1.0.13 (пользователь): 46/48 CTest; 49/50 Qt runtime; native_flac_decode 18 тестов PASS; native_local_formats и modern_buttons_runtime FAIL. Реальная интеграция аудиобэкенда пропущена.
-1.0.14: PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -p test_*.py: 52/52 PASS. В том числе 5 новых тестов guard.
-Linux CMake/Ninja: мини-проект YaMusic, сборка OLD, изменение исходника со старым mtime, повторная сборка без guard возвращает OLD; guard сохраняет прежнюю папку, новая сборка возвращает NEW; неизменный fingerprint повторно использует дерево. PASS.
-bash -n извлечённого payload BUILD_MINGW_V3.bat: PASS.
-Qt6 SDK отсутствует; повторная компиляция YaMusic/Windows и два упавших runtime теста не выполнены. Не заявлять 49/49 до пользовательской проверки.

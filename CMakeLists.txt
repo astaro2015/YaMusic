@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
         YaMusic
-        VERSION 1.0.14
+        VERSION 1.0.27
         LANGUAGES CXX
 )
 message(STATUS "YaMusic source version: ${PROJECT_VERSION}")
@@ -218,6 +218,7 @@ set(
         src/Yandex/Catalog/AlbumModel.cpp
         src/Yandex/Catalog/AlbumService.cpp
         src/Yandex/Catalog/AiService.cpp
+        src/Yandex/Catalog/AiTopCache.h
         src/Yandex/Catalog/ArtistAlbumsModel.cpp
         src/Yandex/Catalog/ArtistModel.cpp
         src/Yandex/Catalog/ArtistService.cpp
@@ -385,7 +386,7 @@ if(WIN32 AND EXISTS "${YAMUSIC_RC}")
 endif()
 
 if(WIN32)
-    target_link_libraries(appYaMusic PRIVATE user32)
+    target_link_libraries(appYaMusic PRIVATE user32 ole32)
 endif()
 
 if(WIN32 AND NOT MINGW AND CPPWINRT_INCLUDE_DIR)
@@ -464,6 +465,7 @@ set(
         "${YAMUSIC_QML_ROOT}/Components/UpdateDialog.qml"
         "${YAMUSIC_QML_ROOT}/Components/CrashReportsDialog.qml"
         "${YAMUSIC_QML_ROOT}/Components/MiniPlayer.qml"
+        "${YAMUSIC_QML_ROOT}/Components/AnalogLevelMeter.qml"
         "${YAMUSIC_QML_ROOT}/Components/PlayerWindow.qml"
 
         # Pages
@@ -1138,7 +1140,7 @@ qt_add_executable(tst_queue_audit tests/tst_queue_audit.cpp src/Queue/QueueServi
 set_target_properties(tst_queue_audit PROPERTIES MACOSX_BUNDLE FALSE WIN32_EXECUTABLE FALSE)
 target_link_libraries(tst_queue_audit PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME queue_audit COMMAND tst_queue_audit)
-qt_add_executable(tst_audio_output tests/tst_audio_output.cpp src/Player/PlayerService.cpp src/Core/PlaybackSettingsController.cpp)
+qt_add_executable(tst_audio_output tests/tst_audio_output.cpp src/Player/PlayerService.cpp src/Core/PlaybackSettingsController.cpp src/Core/AudioQualityController.cpp src/Core/AudioQualityController.h src/Core/ThemeController.cpp src/Core/ThemeController.h)
 set_target_properties(tst_audio_output PROPERTIES MACOSX_BUNDLE FALSE WIN32_EXECUTABLE FALSE)
 target_link_libraries(tst_audio_output PRIVATE Qt6::Core Qt6::Multimedia Qt6::Test)
 add_test(NAME audio_output COMMAND tst_audio_output)
@@ -1151,7 +1153,7 @@ if(WIN32 AND YAMUSIC_NATIVE_AUDIO)
   pkg_check_modules(NATIVE_AUDIO REQUIRED IMPORTED_TARGET portaudio-2.0 libavformat libavcodec libavutil libswresample)
   qt_add_executable(YaMusicNativeAudio src/NativeAudio/NativeOutputMain.cpp)
   set_target_properties(YaMusicNativeAudio PROPERTIES WIN32_EXECUTABLE FALSE MACOSX_BUNDLE FALSE)
-  target_link_libraries(YaMusicNativeAudio PRIVATE Qt6::Core PkgConfig::NATIVE_AUDIO)
+  target_link_libraries(YaMusicNativeAudio PRIVATE Qt6::Core PkgConfig::NATIVE_AUDIO ole32)
   qt_add_resources(YaMusicNativeAudio native_warning PREFIX "/native" BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources" FILES "${CMAKE_CURRENT_SOURCE_DIR}/resources/mp3-warning.wav")
   add_test(NAME native_audio_dependencies COMMAND YaMusicNativeAudio --selftest)
   if(Python3_Interpreter_FOUND)
@@ -1309,3 +1311,19 @@ set_target_properties(tst_process_limits PROPERTIES MACOSX_BUNDLE FALSE WIN32_EX
 target_link_libraries(tst_process_limits PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME process_limits COMMAND tst_process_limits)
 set_tests_properties(process_limits PROPERTIES TIMEOUT 30)
+
+if(WIN32)
+  foreach(_target IN ITEMS tst_normalization_runtime tst_stream_proxy tst_audio_output)
+    target_link_libraries(${_target} PRIVATE ole32)
+  endforeach()
+endif()
+
+# Read-only PCM meter math; no device, decoder or Qt required.
+add_executable(tst_level_meter tests/tst_level_meter.cpp)
+if(MSVC)
+  target_compile_options(tst_level_meter PRIVATE /UNDEBUG)
+else()
+  target_compile_options(tst_level_meter PRIVATE -UNDEBUG)
+endif()
+add_test(NAME level_meter COMMAND tst_level_meter)
+set_tests_properties(level_meter PROPERTIES TIMEOUT 15)

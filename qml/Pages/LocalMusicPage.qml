@@ -173,6 +173,13 @@ Item {
         readonly property string labelText: audioPlaying ? qsTr("Играет") : qsTr("Текущий")
         spacing: 4
         Icon { glyph: indicator.audioPlaying ? "play" : "note"; size: 18; color: AppTheme.accent }
+        Badge {
+            visible: indicator.audioPlaying && !!root.controller && !!root.controller.playbackSettingsController && root.controller.playbackSettingsController.bitPerfectCandidate === true
+            text: "BP*"; badgeColor: AppTheme.info
+            ToolTip.visible: localBpHover.hovered
+            ToolTip.text: qsTr("Bit-perfect: целочисленный тракт WASAPI; физический ЦАП не измерен.")
+            HoverHandler { id: localBpHover }
+        }
         Text { text: indicator.labelText; color: AppTheme.accent; font.bold: true; font.pixelSize: 12 }
     }
     ColumnLayout {

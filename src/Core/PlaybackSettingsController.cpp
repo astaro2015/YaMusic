@@ -37,6 +37,11 @@ PlaybackSettingsController::PlaybackSettingsController(PlayerService *playerServ
           this, &PlaybackSettingsController::normalizationStatusChanged);
 }
 
+bool PlaybackSettingsController::bitPerfectCandidate() const { return m_playerService->bitPerfectCandidate(); }
+QString PlaybackSettingsController::bitPerfectStatus() const { return m_playerService->bitPerfectStatus(); }
+bool PlaybackSettingsController::hardwareMuted() const { return m_playerService->hardwareMuted(); }
+bool PlaybackSettingsController::hardwareVolumeAvailable() const { return m_playerService->hardwareVolumeAvailable(); }
+QString PlaybackSettingsController::volumeControlStatus() const { return m_playerService->volumeControlStatus(); }
 bool PlaybackSettingsController::toneRunning() const {return m_playerService->toneRunning();}
 QString PlaybackSettingsController::toneStatus() const {return m_playerService->toneStatus();}
 void PlaybackSettingsController::startExclusiveTone(int rate) {m_playerService->startExclusiveTone(rate);}

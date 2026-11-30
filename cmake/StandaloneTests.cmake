@@ -1,7 +1,7 @@
 # The production headers are used directly. Qt integration tests are excluded.
 enable_testing()
 find_package(Threads REQUIRED)
-foreach(name IN ITEMS ai_playback_policy lossless_format loudness_normalization mp3_fallback_policy cache_progress normalization_pcm crossfade_safety cache_format_fuzz crossfade_timing audio_stream_info native_pcm checked_protocol native_lifecycle byte_budget emergency_write cache_lookup_policy exclusive_options cache_file_stamp)
+foreach(name IN ITEMS ai_playback_policy lossless_format loudness_normalization mp3_fallback_policy cache_progress normalization_pcm crossfade_safety cache_format_fuzz crossfade_timing audio_stream_info native_pcm checked_protocol native_lifecycle byte_budget emergency_write cache_lookup_policy exclusive_options cache_file_stamp level_meter)
   add_executable(tst_${name} tests/tst_${name}.cpp)
   target_link_libraries(tst_${name} PRIVATE Threads::Threads)
   if(MSVC)

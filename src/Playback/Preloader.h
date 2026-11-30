@@ -54,6 +54,8 @@ public:
   // Состояние окна для интерфейса.
   int windowCount() const;
   int readyCount() const;
+  // Read-only, bounded candidate for opt-in directory precheck.
+  Track firstUpcomingForAi() const;
 
 signals:
   void readyChanged();
