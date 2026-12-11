@@ -1,0 +1,5 @@
+Base 1.0.27: external SHA256 and all internal manifest entries verified.
+PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -p test_*.py: 69/69 PASS. Cache audit intentional bad fixture failures are expected; fixture suite PASS.
+Node: evaluated actual QML properties and angleForDb/scaleXAt, 201 positions for each of styles 3,4,5,6 (804): PASS. Constant length, monotone angle, straight-scale ray intersection, tip bounds and clearance from label row for Yamaha/Marantz.
+Extracted production std::stable_sort comparator, GCC C++20 -Wall -Wextra -Werror -fsanitize=undefined: PASS (descending years, same-year stable, missing/negative last).
+CMake configure attempted: Qt6Config.cmake not found (Qt >=6.9 required). No Windows compilation, Qt service_lifecycle or QML runtime, visual verification, live authorized API or resource profiling performed. Previous Windows CTest 1.0.22 49/50. No CTest targets disabled or added.

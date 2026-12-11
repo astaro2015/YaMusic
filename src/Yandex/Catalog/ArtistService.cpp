@@ -9,7 +9,9 @@
 #include <QJsonParseError>
 #include <QNetworkReply>
 #include <QUrlQuery>
+#include <QSet>
 #include <memory>
+#include <utility>
 
 namespace {
 QJsonArray firstArray(const QJsonObject &object, const QStringList &keys) {
@@ -83,7 +85,7 @@ void restoreSimilarArtistArtwork(ArtistDetails &artist) {
 ArtistService::ArtistService(YandexAuth *auth, QObject *parent) : YandexServiceBase(auth, parent) {}
 
 // TODO(YM-2246): вынести общую логику разбора ответа (parseError + unwrapResult) в общие хелперы
-void ArtistService::loadArtistAlbums(const QString &id) {
+void ArtistService::loadArtistAlbums(const QString &id, bool ratingOrder) {
   const QString artistId = id.trimmed();
   const quint64 generation = m_listGeneration;
   if (!ensureAuthenticated()) {
@@ -99,7 +101,7 @@ void ArtistService::loadArtistAlbums(const QString &id) {
   }
 
   // L1-кэш: отдаём сразу, если данные ещё свежие.
-  const QString cacheKey = "albums/" + artistId;
+  const QString cacheKey = (ratingOrder ? QStringLiteral("albums/rating/") : QStringLiteral("albums/year/")) + artistId;
   QList<Album> cached;
   if (m_albumsCache.get(cacheKey, cached)) {
     emit artistAlbumsReceived(artistId, cached);
@@ -108,8 +110,8 @@ void ArtistService::loadArtistAlbums(const QString &id) {
 
   QUrlQuery query;
   query.addQueryItem("page", "0");
-  query.addQueryItem("pageSize", "100");
-  query.addQueryItem("sortBy", "rating");
+  query.addQueryItem("page-size", "100");
+  query.addQueryItem("sort-by", ratingOrder ? "rating" : "year");
 
   const QString path =
       QStringLiteral("/artists/%1/direct-albums?").arg(artistId) + query.toString(QUrl::FullyEncoded);
@@ -250,14 +252,14 @@ void ArtistService::loadArtist(const QString &id) {
       restoreArtistName(*artistData);
       restoreArtistArtwork(*artistData);
       restoreSimilarArtistArtwork(*artistData);
-      m_artistCache.put(artistId, *artistData);
+      if (!artistData->trackExpansionFailed) m_artistCache.put(artistId, *artistData);
       emit artistReceived(*artistData);
     };
 
     QUrlQuery popularQuery;
     popularQuery.addQueryItem("page", "0");
-    popularQuery.addQueryItem("pageSize", "5");
-    popularQuery.addQueryItem("sortBy", "rating");
+    popularQuery.addQueryItem("page-size", "5");
+    popularQuery.addQueryItem("sort-by", "rating");
 
     const auto popularAlbumsPath = QStringLiteral("/artists/%1/direct-albums?").arg(artistId) +
                                    popularQuery.toString(QUrl::FullyEncoded);
@@ -291,8 +293,8 @@ void ArtistService::loadArtist(const QString &id) {
 
     QUrlQuery newestQuery;
     newestQuery.addQueryItem("page", "0");
-    newestQuery.addQueryItem("pageSize", "1");
-    newestQuery.addQueryItem("sortBy", "year");
+    newestQuery.addQueryItem("page-size", "1");
+    newestQuery.addQueryItem("sort-by", "year");
 
     const auto newestAlbumPath = QStringLiteral("/artists/%1/direct-albums?").arg(artistId) +
                                  newestQuery.toString(QUrl::FullyEncoded);
@@ -402,17 +404,20 @@ void ArtistService::loadArtist(const QString &id) {
               return;
             }
 
+            const QJsonObject metadata = artistObject.value("artist").isObject()
+                ? artistObject.value("artist").toObject() : artistObject;
             ArtistDetails artist;
-            artist.id = parseId(artistObject);
+            artist.requestedId = artistId;
+            artist.id = parseId(metadata);
 
             if (artist.id.isEmpty()) {
               artist.id = artistId;
             }
 
-            artist.name = artistObject.value("name").toString();
-            artist.description = artistObject.value("description").toString();
-            artist.coverUri = parseCoverUri(artistObject);
-            const QJsonArray genres = artistObject.value("genres").toArray();
+            artist.name = metadata.value("name").toString();
+            artist.description = metadata.value("description").toString();
+            artist.coverUri = parseCoverUri(metadata);
+            const QJsonArray genres = metadata.value("genres").toArray();
 
             for (const QJsonValue &value : genres) {
               if (!value.isString()) continue;
@@ -422,74 +427,78 @@ void ArtistService::loadArtist(const QString &id) {
               }
             }
 
-            const QJsonArray popularTracks = artistObject.value("popularTracks").toArray();
-
+            QJsonArray popularTracks = artistObject.value("popularTracks").toArray();
+            if (popularTracks.isEmpty()) popularTracks = metadata.value("popularTracks").toArray();
+            QSet<QString> seen;
             for (const QJsonValue &value : popularTracks) {
               if (!value.isObject()) continue;
               const Track track = ::parseTrack(value.toObject());
-              if (!track.id.isEmpty()) {
-                artist.tracks.append(track);
-              }
+              if (track.id.isEmpty() || seen.contains(track.id)) continue;
+              seen.insert(track.id);
+              artist.tracks.append(track);
             }
-
+            artist.popularTrackCount = int(artist.tracks.size());
             infoReply->deleteLater();
-            restoreArtistName(artist);
-            restoreArtistArtwork(artist);
-
-            // В brief-info часто нет популярных треков — тогда тянем их отдельным запросом.
-            if (artist.tracks.isEmpty()) {
-              const auto tracksPath = QStringLiteral("/artists/%1/tracks").arg(artistId);
-              QNetworkReply *tracksReply = m_yandexClient->get(tracksPath);
-
-              connect(tracksReply, &QNetworkReply::finished, this,
-                      [this, tracksReply, artist, loadAdditionalData]() mutable {
-                        const QByteArray data = boundedReadAll(tracksReply);
-
-                        if (boundedReplyError(tracksReply) != QNetworkReply::NoError) {
-                          emit errorOccurred(tracksReply->errorString());
-                          tracksReply->deleteLater();
-                          return;
-                        }
-
-                        QJsonParseError parseError;
-                        const QJsonDocument document = QJsonDocument::fromJson(data, &parseError);
-
-                        if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-                          emit errorOccurred("Некорректный ответ треков исполнителя");
-                          tracksReply->deleteLater();
-                          return;
-                        }
-
-                        const QJsonObject result = unwrapResult(document);
-                        QJsonArray tracks = firstArray(result, {"tracks", "popularTracks"});
-
-                        // Fallback: треки могут лежать прямо в корне ответа.
-                        if (tracks.isEmpty()) {
-                          const QJsonObject root = document.object();
-                          const QJsonValue rootTracks = root.value("tracks");
-                          if (rootTracks.isArray()) {
-                            tracks = rootTracks.toArray();
-                          }
-                        }
-
-                        for (const QJsonValue &value : tracks) {
-                          if (!value.isObject()) continue;
-                          const Track track = ::parseTrack(value.toObject());
-                          if (!track.id.isEmpty()) {
-                            artist.tracks.append(track);
-                          }
-                        }
-
-                        restoreArtistName(artist);
-                        restoreArtistArtwork(artist);
-                        tracksReply->deleteLater();
-                        loadAdditionalData(artist);
-                      });
-              return;
-            }
-
-            restoreArtistName(artist);
-            restoreArtistArtwork(artist);
-            loadAdditionalData(artist);
+            // brief-info is only a preview, not a complete artist track list.
+            // Keep its explicitly popular prefix and append unique catalog tracks.
+            loadExpandedTracks(artistId, std::move(artist), 0, loadAdditionalData);
           });
+}
+
+void ArtistService::loadExpandedTracks(const QString &artistId, ArtistDetails artist, int page,
+                                      std::function<void(const ArtistDetails &)> done) {
+  constexpr int trackLimit = 100;
+  constexpr int pageLimit = 5;
+  if (artist.tracks.size() >= trackLimit || page >= pageLimit) {
+    done(artist);
+    return;
+  }
+  QUrlQuery query;
+  query.addQueryItem("page", QString::number(page));
+  query.addQueryItem("page-size", "100");
+  const QString path = QStringLiteral("/artists/%1/tracks?").arg(artistId) + query.toString(QUrl::FullyEncoded);
+  QNetworkReply *reply = m_yandexClient->get(path);
+  connect(reply, &QNetworkReply::finished, this,
+          [this, reply, artistId, artist = std::move(artist), page, done = std::move(done)]() mutable {
+    const QByteArray bytes = boundedReadAll(reply);
+    const auto error = boundedReplyError(reply);
+    reply->deleteLater();
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(bytes, &parseError);
+    if (error != QNetworkReply::NoError || parseError.error != QJsonParseError::NoError || !document.isObject()) {
+      // A failure in enrichment must not discard a valid brief-info card
+      // or cache an incomplete result for five minutes.
+      artist.trackExpansionFailed = true;
+      done(artist);
+      return;
+    }
+    const QJsonObject result = unwrapResult(document);
+    if (!result.value("tracks").isArray() && !result.value("popularTracks").isArray()) {
+      artist.trackExpansionFailed = true;
+      done(artist);
+      return;
+    }
+    const QJsonArray tracks = firstArray(result, {"tracks", "popularTracks"});
+    QSet<QString> seen;
+    for (const Track &track : artist.tracks) seen.insert(track.id);
+    const auto before = artist.tracks.size();
+    for (const QJsonValue &value : tracks) {
+      if (artist.tracks.size() >= trackLimit) break;
+      if (!value.isObject()) continue;
+      const Track track = ::parseTrack(value.toObject());
+      if (track.id.isEmpty() || seen.contains(track.id)) continue;
+      seen.insert(track.id);
+      artist.tracks.append(track);
+    }
+    const QJsonObject pager = result.value("pager").toObject();
+    const int perPage = pager.value("perPage").toInt(pager.value("per_page").toInt());
+    const int total = pager.value("total").toInt();
+    const bool more = perPage > 0 && qint64(page + 1) * perPage < total
+        && !tracks.isEmpty() && (page == 0 || artist.tracks.size() > before);
+    if (more && artist.tracks.size() < trackLimit && page + 1 < pageLimit) {
+      loadExpandedTracks(artistId, std::move(artist), page + 1, std::move(done));
+      return;
+    }
+    done(artist);
+  });
 }

@@ -193,6 +193,73 @@ private slots:
     connect(&service, &PlaylistService::errorOccurred, this, [&](const QString &) { ++errors; });
     service.loadUserPlaylists(uid); QTRY_COMPARE(empty, 1); QCOMPARE(errors, 0);
   }
+  void artistTracksExpandNonemptyPopularPreview() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestArtistService service(&auth);
+    QStringList trackQueries;
+    service.client->response = [&](const QString &path) -> Response {
+      if (path.endsWith("/brief-info"))
+        return {R"({"result":{"artist":{"id":"7","name":"artist"},"popularTracks":[{"id":"2"},{"id":"1"},{"id":"2"}]}})",0};
+      if (path.contains("/tracks?")) {
+        trackQueries.append(path);
+        if (path.contains("page=0"))
+          return {R"({"result":{"tracks":[{"id":"1"},{"id":"3"}],"pager":{"page":0,"perPage":2,"total":4}}})",0};
+        return {R"({"result":{"tracks":[{"id":"3"},{"id":"4"}],"pager":{"page":1,"perPage":2,"total":4}}})",0};
+      }
+      return {R"({"result":{}})",0};
+    };
+    QList<ArtistDetails> results;
+    connect(&service, &ArtistService::artistReceived, this, [&](const ArtistDetails &a) { results.append(a); });
+    service.loadArtist("7");
+    QTRY_COMPARE(results.size(), 1);
+    QCOMPARE(results.first().name, QString("artist"));
+    QCOMPARE(results.first().popularTrackCount, 2);
+    QStringList ids;
+    for (const Track &track : results.first().tracks) ids.append(track.id);
+    QCOMPARE(ids, QStringList({"2","1","3","4"}));
+    QCOMPARE(trackQueries.size(), 2);
+    QVERIFY(trackQueries.first().contains("page-size=100"));
+    service.loadArtist("7");
+    QCOMPARE(results.size(), 2); QCOMPARE(trackQueries.size(), 2);
+  }
+  void artistTracksFailurePreservesPopularPreview() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestArtistService service(&auth);
+    service.client->response = [](const QString &path) -> Response {
+      if (path.endsWith("/brief-info"))
+        return {R"({"result":{"id":"8","name":"artist","popularTracks":[{"id":"5"}]}})",0};
+      if (path.contains("/tracks?")) return {"broken json",0};
+      return {R"({"result":{}})",0};
+    };
+    QList<ArtistDetails> results;
+    connect(&service, &ArtistService::artistReceived, this, [&](const ArtistDetails &a) { results.append(a); });
+    service.loadArtist("8"); QTRY_COMPARE(results.size(), 1);
+    QCOMPARE(results.first().popularTrackCount, 1);
+    QCOMPARE(results.first().tracks.size(), 1);
+    QCOMPARE(results.first().tracks.first().id, QString("5"));
+    QVERIFY(results.first().trackExpansionFailed);
+    service.loadArtist("8");
+    QTRY_COMPARE(results.size(), 2);
+  }
+  void artistAlbumOrderRequestsUseSeparateCacheKeys() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestArtistService service(&auth);
+    QStringList queries;
+    service.client->response = [&](const QString &path) -> Response {
+      queries.append(path);
+      return {R"({"result":{"albums":[{"id":"7","year":2024}]}})",0};
+    };
+    int received = 0;
+    connect(&service, &ArtistService::artistAlbumsReceived, this,
+            [&](const QString &, const QList<Album> &) { ++received; });
+    service.loadArtistAlbums("7"); QTRY_COMPARE(received, 1);
+    service.loadArtistAlbums("7", true); QTRY_COMPARE(received, 2);
+    QCOMPARE(queries.size(), 2);
+    QVERIFY(queries.at(0).contains("sort-by=year"));
+    QVERIFY(queries.at(1).contains("sort-by=rating"));
+    QVERIFY(queries.at(0).contains("page-size=100"));
+    service.loadArtistAlbums("7"); QCOMPARE(received, 3); QCOMPARE(queries.size(), 2);
+  }
   void radioIgnoresInvalidatedCatalogReply() {
     YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
     TestArtistService service(&auth);

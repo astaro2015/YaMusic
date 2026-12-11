@@ -64,9 +64,9 @@ class PlayerSurfaceTests(unittest.TestCase):
                 t=(d+50)/30*.45 if d<=-20 else .45+(d+20)/20*.55
                 a=math.radians(270-sweep+2*sweep*t)
                 if style in (4,6):
-                    baseline=145 if style==4 else 140
+                    baseline=122 if style==4 else 117
                     x=175+(pivot-baseline+20)*math.tan(a-math.radians(270))
-                    y=baseline-32
+                    y=64 if style==4 else 55
                 else:
                     radius=r-37 if style==3 else r+14
                     x=175+radius*math.cos(a); y=pivot+radius*math.sin(a)
@@ -86,20 +86,23 @@ class PlayerSurfaceTests(unittest.TestCase):
         for token in ('straightScale: yamaha || marantz', 'scaleXAt(d, y)',
                       'c.moveTo(root.scaleXAt(d, y), y)',
                       'c.lineTo(root.scaleXAt(d, top), top)',
-                      'root.needleLengthForAngle(needle.rotation)'):
+                      'y: -root.needleLength; height: root.needleLength + 6'):
             self.assertIn(token,dial)
-        for sweep,pivot,baseline in [(49,262,145),(48,250,140)]:
+        self.assertNotIn("needleLengthForAngle",dial)
+        for sweep,pivot,baseline,label_y in [(40,262,122,64),(41,250,117,55)]:
             previous=-1
             for d in range(-50,1):
                 t=(d+50)/30*.45 if d<=-20 else .45+(d+20)/20*.55
                 a=math.radians(-sweep+2*sweep*t)
                 x=175+(pivot-baseline)*math.tan(a)
-                length=(pivot-baseline+24)/math.cos(a)
+                length=(pivot-baseline)/math.cos(math.radians(sweep))+1
                 tip_x=175+length*math.sin(a)
                 tip_y=pivot-length*math.cos(a)
                 self.assertGreater(x,previous)
                 self.assertTrue(0<tip_x<350)
-                self.assertAlmostEqual(tip_y,baseline-24)
+                self.assertLessEqual(tip_y,baseline)
+                self.assertGreater(tip_y,label_y+7)
+                self.assertAlmostEqual(math.hypot(tip_x-175,tip_y-pivot),length)
                 self.assertAlmostEqual(175+(tip_x-175)*(pivot-baseline)/(pivot-tip_y),x)
                 previous=x
 

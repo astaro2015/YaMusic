@@ -157,6 +157,8 @@ private:
   bool m_loading = false;
 
   QString m_artistId;
+  QString m_requestedArtistId;
+  bool m_fullAlbumsReceived = false;
   QString m_artistName;
   QString m_artistCoverUri;
   QString m_artistDescription;

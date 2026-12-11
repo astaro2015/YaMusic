@@ -155,14 +155,18 @@ Item {
                 compare(dial.straightScale,style===4 || style===6)
                 if (!dial.straightScale) continue
                 let previous=-1
+                const fixedLength=dial.needleLength
                 for (let d=-50;d<=0;d++) {
                     const a=dial.angleForDb(d), rad=a*Math.PI/180
-                    const length=dial.needleLengthForAngle(a)
+                    dial.level=Math.pow(10,d/20)
+                    fuzzyCompare(dial.needleLength,fixedLength,0.001)
+                    const length=dial.needleLength
                     const x=dial.scaleXAt(d,dial.scaleY)
                     const tipX=175+length*Math.sin(rad)
                     const tipY=dial.pivotY-length*Math.cos(rad)
                     verify(x>previous && tipX>0 && tipX<350)
-                    fuzzyCompare(tipY,dial.scaleY-24,0.001)
+                    verify(tipY <= dial.scaleY && tipY > dial.scaleLabelY+7)
+                    fuzzyCompare(Math.sqrt(Math.pow(tipX-175,2)+Math.pow(tipY-dial.pivotY,2)),fixedLength,0.001)
                     fuzzyCompare(175+(tipX-175)*(dial.pivotY-dial.scaleY)/(dial.pivotY-tipY),x,0.001)
                     previous=x
                 }

@@ -258,5 +258,27 @@ class UiAudit(unittest.TestCase):
         self.assertIn('void AppController::clearAiProbeResult()', controller_cpp)
         self.assertIn('void AppController::clearAiEvents()', controller_cpp)
 
+    def test_expanded_catalog_preserves_preview_and_bounds_requests(self):
+        service=read("src/Yandex/Catalog/ArtistService.cpp")
+        self.assertIn('loadExpandedTracks(artistId, std::move(artist), 0, loadAdditionalData);',service)
+        self.assertNotIn('if (artist.tracks.isEmpty())',service)
+        self.assertIn('artist.popularTrackCount = int(artist.tracks.size())',service)
+        self.assertIn('trackLimit = 100',service)
+        self.assertIn('pageLimit = 5',service)
+        self.assertIn('query.addQueryItem("page-size", "100")',service)
+        self.assertIn('seen.contains(track.id)',service)
+        self.assertIn('done(artist);',service)
+        self.assertIn('Популярные и другие треки',read("qml/Pages/ArtistPage.qml"))
+    def test_artist_albums_order_and_early_reply(self):
+        controller=read("src/Core/ArtistController.cpp")
+        self.assertIn('if (artistId == m_requestedArtistId)',controller)
+        self.assertIn('if (!m_fullAlbumsReceived)',controller)
+        self.assertIn('m_fullAlbumsReceived = false;',controller)
+        self.assertIn('std::stable_sort(filtered.begin(), filtered.end()',controller)
+        self.assertIn('std::max(0, a.year) > std::max(0, b.year)',controller)
+        self.assertNotIn('std::stable_sort(m_allAlbums',controller)
+        self.assertIn('m_radioService->loadArtistAlbums(id, true)',controller)
+        self.assertIn('query.addQueryItem("sort-by", ratingOrder ? "rating" : "year")',read('src/Yandex/Catalog/ArtistService.cpp'))
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

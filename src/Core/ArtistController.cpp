@@ -3,6 +3,7 @@
 #include "../Queue/QueueService.h"
 #include "../Yandex/Catalog/AlbumService.h"
 #include "../Yandex/Catalog/ArtistService.h"
+#include <algorithm>
 
 ArtistController::ArtistController(ArtistService *artistService, ArtistService *radioService, AlbumService *albumService,
                                    PlaybackController *playbackController, QObject *parent)
@@ -16,6 +17,7 @@ ArtistController::ArtistController(ArtistService *artistService, ArtistService *
 
   connect(m_artistService, &ArtistService::artistReceived, this,
           [this](const ArtistDetails &artist) {
+            if ((artist.requestedId.isEmpty() ? artist.id : artist.requestedId) != m_requestedArtistId) return;
             m_loading = false;
             m_artistId = artist.id;
             m_artistName = artist.name;
@@ -52,7 +54,7 @@ ArtistController::ArtistController(ArtistService *artistService, ArtistService *
             // если полный список (direct-albums) уже пришёл —
             // иначе гонка между artistReceived и artistAlbumsReceived
             // оставляет на странице только популярные (или пусто).
-            if (m_allAlbums.isEmpty()) {
+            if (!m_fullAlbumsReceived) {
               m_allAlbums = artist.popularAlbums;
               applyAlbumFilter();
             }
@@ -72,7 +74,8 @@ ArtistController::ArtistController(ArtistService *artistService, ArtistService *
 
   connect(m_artistService, &ArtistService::artistAlbumsReceived, this,
           [this](const QString &artistId, const QList<Album> &albums) {
-            if (artistId == m_artistId) {
+            if (artistId == m_requestedArtistId) {
+              m_fullAlbumsReceived = true;
               m_allAlbums = albums;
               applyAlbumFilter();
             }
@@ -151,7 +154,8 @@ ArtistController::ArtistController(ArtistService *artistService, ArtistService *
   });
   connect(m_radioService, &ArtistService::artistAlbumsFailed, this,
           [this](const QString &id, const QString &) {
-    if (m_radioActive && m_radioCurrentArtistId == id) startLoadingRadioAlbums({});
+    if (m_radioActive && m_radioCurrentArtistId == id)
+      startLoadingRadioAlbums(id == m_artistId ? m_allAlbums : QList<Album>{});
   });
   connect(m_radioService, &ArtistService::similarArtistsFailed, this,
           [this](const QString &id, const QString &) {
@@ -181,6 +185,8 @@ void ArtistController::loadArtist(const QString &id) {
 
   m_loading = true;
   emit loadingChanged();
+  m_requestedArtistId = artistId;
+  m_fullAlbumsReceived = false;
   m_artistId.clear();
   m_artistName.clear();
   m_artistCoverUri.clear();
@@ -312,11 +318,8 @@ void ArtistController::beginRadioArtist(const QString &artistId, const QString &
   // Для похожих исполнителей цепочки берём их список похожих, чтобы продолжать по ним.
   m_radioService->loadSimilarArtists(id);
 
-  if (id == m_artistId && !m_allAlbums.isEmpty()) {
-    startLoadingRadioAlbums(m_allAlbums);
-  } else {
-    m_radioService->loadArtistAlbums(id);
-  }
+  // The page is chronological; radio keeps its independent rating-order list.
+  m_radioService->loadArtistAlbums(id, true);
 }
 
 void ArtistController::startLoadingRadioAlbums(const QList<Album> &albums) {
@@ -585,5 +588,9 @@ void ArtistController::applyAlbumFilter() {
     }
   }
 
+  // Stable ordering for same-year releases; missing/invalid years go last.
+  std::stable_sort(filtered.begin(), filtered.end(), [](const Album &a, const Album &b) {
+    return std::max(0, a.year) > std::max(0, b.year);
+  });
   m_albumsModel->setAlbums(filtered);
 }

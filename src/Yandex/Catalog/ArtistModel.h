@@ -8,6 +8,8 @@
 
 class ArtistModel final : public TrackListModelBase {
   Q_OBJECT
+  Q_PROPERTY(bool hasAdditionalTracks READ hasAdditionalTracks NOTIFY artistContentChanged)
+  Q_PROPERTY(bool hasPopularTracks READ hasPopularTracks NOTIFY artistContentChanged)
 
 public:
   enum Roles {
@@ -26,6 +28,8 @@ public:
   explicit ArtistModel(QObject *parent = nullptr);
   QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
   QHash<int, QByteArray> roleNames() const override;
+  bool hasAdditionalTracks() const { return m_artist.tracks.size() > m_artist.popularTrackCount; }
+  bool hasPopularTracks() const { return m_artist.popularTrackCount > 0; }
   void setArtist(const ArtistDetails &artist);
   void clear();
   QString id() const;
@@ -33,6 +37,9 @@ public:
   QString coverUri() const;
   QString description() const;
   QString genres() const;
+
+signals:
+  void artistContentChanged();
 
 private:
   ArtistDetails m_artist;

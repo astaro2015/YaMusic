@@ -12,19 +12,20 @@ Rectangle {
     readonly property bool mcintosh: dialStyle === 5
     readonly property bool marantz: dialStyle === 6
     readonly property real db: available && isFinite(level) && level > 0 ? Math.max(-50, Math.min(0, 20 * Math.log(level) / Math.LN10)) : -50
-    readonly property real sweep: yamaha ? 49 : mcintosh ? 25 : marantz ? 48 : 65
+    readonly property real sweep: yamaha ? 40 : mcintosh ? 25 : marantz ? 41 : 65
     readonly property real pivotY: yamaha ? 262 : mcintosh ? 440 : 250
     readonly property real scaleRadius: yamaha ? 198 : mcintosh ? 345 : marantz ? 190 : 162
     readonly property bool outerLabels: mcintosh
     readonly property bool straightScale: yamaha || marantz
-    readonly property real scaleY: yamaha ? 145 : 140
+    readonly property real scaleY: yamaha ? 122 : 117
+    readonly property real scaleLabelY: yamaha ? 64 : 55
+    // Fixed physical length. The ray crosses the straight tick baseline,
+    // but its tip follows an arc, just as on a mechanical meter.
+    readonly property real needleLength: straightScale ? (pivotY - scaleY) / Math.cos(sweep * Math.PI / 180) + 1 : scaleRadius - 2
     // Straight scales are intersections of the actual needle rays with one
     // horizontal baseline, not a linear interpolation of screen positions.
     function scaleXAt(d, y) {
         return 175 + (pivotY - y) * Math.tan(angleForDb(d) * Math.PI / 180)
-    }
-    function needleLengthForAngle(degrees) {
-        return straightScale ? (pivotY - scaleY + 24) / Math.cos(degrees * Math.PI / 180) : scaleRadius - 2
     }
     // Expand the useful -20..0 dBFS range without falsifying labels.
     function angleForDb(d) {
@@ -103,7 +104,7 @@ Rectangle {
                             c.fillStyle = d === 0 ? root.warningInk : root.ink
                             c.font = root.yamaha ? "12px sans-serif" : "14px sans-serif"
                             c.textAlign = "center"; c.textBaseline = "middle"
-                            c.fillText(d === 0 ? "0" : "−" + Math.abs(d), root.scaleXAt(d, top), y-32)
+                            c.fillText(d === 0 ? "0" : "−" + Math.abs(d), root.scaleXAt(d, top), root.scaleLabelY)
                         }
                     }
                     if (root.marantz) {
@@ -172,7 +173,7 @@ Rectangle {
                 Behavior on rotation { enabled: root.available && root.visible; NumberAnimation { duration: root.angle > needle.rotation ? 65 : 150; easing.type: Easing.OutQuad } }
                 Rectangle {
                     width: root.yamaha ? 1.8 : root.mcintosh ? 1.7 : root.marantz ? 1.8 : 2.7
-                    x: -width/2; y: -root.needleLengthForAngle(needle.rotation); height: -y + 6
+                    x: -width/2; y: -root.needleLength; height: root.needleLength + 6
                     color: root.needleInk; antialiasing: true
                 }
             }

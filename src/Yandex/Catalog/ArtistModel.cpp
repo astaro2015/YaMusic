@@ -70,11 +70,13 @@ QHash<int, QByteArray> ArtistModel::roleNames() const {
 void ArtistModel::setArtist(const ArtistDetails &artist) {
   m_artist = artist;
   setTracks(artist.tracks);
+  emit artistContentChanged();
 }
 
 void ArtistModel::clear() {
-  TrackListModelBase::clear();
   m_artist = {};
+  TrackListModelBase::clear();
+  emit artistContentChanged();
 }
 
 QString ArtistModel::id() const {

@@ -346,7 +346,10 @@ Item {
                     Label {
                         width: parent.width
 
-                        text: qsTr("Популярные треки")
+                        text: (root.artistModel && root.artistModel.hasAdditionalTracks === true
+                            ? (root.artistModel.hasPopularTracks === true ? qsTr("Популярные и другие треки") : qsTr("Треки исполнителя"))
+                            : qsTr("Популярные треки")) + " · " + artistTracksView.count
+                        elide: Text.ElideRight
                         color: AppTheme.textPrimary
                         font.pixelSize: 22
                         font.bold: true
