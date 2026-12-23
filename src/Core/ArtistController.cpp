@@ -66,7 +66,25 @@ ArtistController::ArtistController(ArtistService *artistService, ArtistService *
             emit statusChanged(QStringLiteral("Исполнитель загружен: %1").arg(artist.name));
           });
 
-  connect(m_artistService, &ArtistService::errorOccurred, this, [this](const QString &message) {
+  connect(m_artistService, &ArtistService::artistExtrasReceived, this,
+          [this](const ArtistDetails &artist) {
+            if (artist.requestedId != m_requestedArtistId || artist.id != m_artistId) return;
+            m_newRelease = artist.newRelease;
+            if (m_artistCoverUri.isEmpty()) {
+              for (const Album &album : artist.popularAlbums) {
+                if (!album.coverUri.isEmpty()) { m_artistCoverUri = album.coverUri; break; }
+              }
+            }
+            if (!m_fullAlbumsReceived) {
+              m_allAlbums = artist.popularAlbums;
+              applyAlbumFilter();
+            }
+            m_similarArtistsModel->setArtists(artist.similarArtists);
+            emit artistChanged();
+          });
+
+  connect(m_artistService, &ArtistService::artistLoadFailed, this, [this](const QString &id, const QString &message) {
+    if (id != m_requestedArtistId) return;
     m_loading = false;
     emit loadingChanged();
     emit statusChanged(QStringLiteral("Ошибка загрузки исполнителя: %1").arg(message));
@@ -179,9 +197,7 @@ void ArtistController::loadArtist(const QString &id) {
     return;
   }
 
-  if (m_loading) {
-    return;
-  }
+  if (m_loading && artistId == m_requestedArtistId) return;
 
   m_loading = true;
   emit loadingChanged();

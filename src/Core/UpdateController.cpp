@@ -16,8 +16,15 @@ UpdateController::UpdateController(QObject *parent)
     : QObject(parent), m_checker(new Update::UpdateChecker(this)),
       m_installer(new Update::UpdateInstaller(this)) {
   QSettings settings;
-  m_autoCheckEnabled = false; // No compatible update channel.
+  m_autoCheckEnabled = settings.value("updates/autoCheckOwnReleases", true).toBool();
   m_skippedVersion = settings.value(kSkippedVersionKey).toString().trimmed();
+  m_autoCheckTimer.setInterval(6 * 60 * 60 * 1000);
+  connect(&m_autoCheckTimer, &QTimer::timeout, this, [this] {
+    if (!m_autoCheckEnabled || checking()) return;
+    m_manualCheck = false;
+    m_checker->check();
+  });
+  m_autoCheckTimer.start();
 
   connect(m_checker, &Update::UpdateChecker::checkingChanged, this,
           &UpdateController::stateChanged);
@@ -73,7 +80,7 @@ bool UpdateController::canInstall() const {
 }
 
 QString UpdateController::installHint() const {
-  return QStringLiteral("Автоустановка оригинального YaMusic отключена в этой сборке");
+  return QStringLiteral("Скачайте архив новой версии на странице релиза GitHub");
 }
 
 bool UpdateController::installing() const {
@@ -100,16 +107,26 @@ bool UpdateController::autoCheckEnabled() const {
 }
 
 void UpdateController::setAutoCheckEnabled(bool enabled) {
-  Q_UNUSED(enabled);
-  // No compatible channel. Preserve the stored preference for a future release.
+  if (m_autoCheckEnabled == enabled) return;
+  m_autoCheckEnabled = enabled;
+  QSettings().setValue("updates/autoCheckOwnReleases", enabled);
+  emit autoCheckEnabledChanged();
+  if (enabled) checkOnStartup();
 }
 
 void UpdateController::checkOnStartup() {
-  // Never query upstream for this modified build.
+  QTimer::singleShot(3000, this, [this] {
+    if (!m_autoCheckEnabled || checking()) return;
+    m_manualCheck = false;
+    m_checker->check();
+  });
 }
 
 void UpdateController::checkForUpdates() {
-  setStatus(QStringLiteral("Канал обновлений этой версии пока не настроен"));
+  if (checking()) return;
+  m_manualCheck = true;
+  setStatus(QStringLiteral("Проверка релизов GitHub…"));
+  m_checker->check();
 }
 
 void UpdateController::downloadAndInstall() {
@@ -170,7 +187,7 @@ void UpdateController::restartApplication() {
 void UpdateController::handleUpdateAvailable(const Update::ReleaseInfo &release) {
   m_release = release;
 
-  const bool skipped = !m_skippedVersion.isEmpty() && m_skippedVersion == release.version;
+  const bool skipped = !m_manualCheck && !m_skippedVersion.isEmpty() && m_skippedVersion == release.version;
   m_updateAvailable = !skipped;
 
   if (skipped) {
@@ -187,7 +204,7 @@ void UpdateController::handleUpToDate() {
   m_updateAvailable = false;
 
   if (m_manualCheck) {
-    setStatus(QStringLiteral("Установлена последняя версия (%1)").arg(m_checker->currentVersion()));
+    setStatus(QStringLiteral("Более новых релизов нет (установлена %1)").arg(m_checker->currentVersion()));
   } else {
     setStatus({});
   }

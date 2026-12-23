@@ -173,6 +173,7 @@ class AppController : public QObject {
   Q_PROPERTY(QString aiTopCacheStatus READ aiTopCacheStatus NOTIFY aiStatusChanged)
   Q_PROPERTY(QString aiTopStatus READ aiTopStatus NOTIFY aiStatusChanged)
   Q_PROPERTY(bool aiTopMatched READ aiTopMatched NOTIFY aiStatusChanged)
+  Q_PROPERTY(bool aiTopUnconfirmed READ aiTopUnconfirmed NOTIFY aiStatusChanged)
   Q_PROPERTY(QString aiDatabaseStatus READ aiDatabaseStatus NOTIFY aiStatusChanged)
   Q_PROPERTY(QVariantList aiEvents READ aiEvents NOTIFY aiStatusChanged)
   Q_PROPERTY(QString aiFingerprint READ aiFingerprint NOTIFY aiStatusChanged)
@@ -394,6 +395,7 @@ public:
   Q_INVOKABLE void clearAiTopCache();
   QString aiTopStatus() const;
   bool aiTopMatched() const;
+  bool aiTopUnconfirmed() const;
   Q_INVOKABLE void checkAiTopArtist();
   QString aiDatabaseStatus() const;
   QString aiFilterStats() const;
@@ -533,6 +535,10 @@ signals:
 protected:
   bool eventFilter(QObject *watched, QEvent *event) override;
 private:
+  void savePlaybackSession();
+  void restorePlaybackSession();
+  QTimer m_sessionSaveTimer;
+  QTimer m_sessionCheckpoint;
   void updateMiniMeterRendering();
   QPointer<QWindow> m_meterWindow;
   QMetaObject::Connection m_meterWindowDestroyed;

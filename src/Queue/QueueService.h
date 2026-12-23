@@ -4,6 +4,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QJsonObject>
 
 class QueueService : public QObject {
   Q_OBJECT
@@ -46,6 +47,8 @@ public:
   bool shuffleEnabled() const;
   void setShuffleEnabled(bool enabled);
   void toggleShuffle();
+  QJsonObject sessionState() const;
+  bool restoreSessionState(const QJsonObject &state);
 
 signals:
   void queueChanged();

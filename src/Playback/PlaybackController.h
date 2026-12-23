@@ -65,7 +65,10 @@ public:
   int currentBitrate() const;
   QString currentAudioDetails() const;
 
-  void playTrack(const Track &track);
+  void playTrack(const Track &track, qint64 startPosition = -1);
+  void restoreTrack(const Track &track, qint64 position);
+  qint64 pendingPosition() const { return m_restoredPosition >= 0 ? m_restoredPosition : m_startPosition; }
+  bool seekRestored(qint64 position);
   void setTrackPolicy(std::function<bool(const Track &)> allowed,
                       std::function<bool()> ready);
   void refreshTrackPolicy();
@@ -207,6 +210,8 @@ private:
   bool m_shuttingDown = false;
   Track m_fadingTrack;
   Track m_currentTrack;
+  qint64 m_restoredPosition = -1;
+  qint64 m_startPosition = -1;
   PlaybackState m_state = Idle;
   QString m_currentCodec;
   int m_currentBitrate = 0;

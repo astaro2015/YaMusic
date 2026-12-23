@@ -12,6 +12,13 @@ Item {
     property bool showLicenseDetails: false
     property string aiTestResult: "Самотест ещё не запускался"
     property bool showAiEvents: false
+    readonly property var accentSettings: root.controller ? root.controller.accentController : null
+    ColorDialog {
+        id: playerColorDialog
+        title: qsTr("Цвет проигрывателя")
+        options: ColorDialog.DontUseNativeDialog
+        onAccepted: if (root.accentSettings) root.accentSettings.customColor = selectedColor
+    }
 
     signal crashReportsRequested()
 
@@ -130,6 +137,37 @@ Item {
                     onClicked: if (enabled) root.controller.themeController.setDarkTheme(checked)
                 }
 
+                ModernCheckBox {
+                    objectName: "dynamicPlayerColor"
+                    width: parent.width
+                    text: qsTr("Цвет проигрывателя по обложке")
+                    enabled: !!root.accentSettings
+                    checked: enabled && root.accentSettings.dynamicEnabled
+                    onClicked: if (enabled) root.accentSettings.dynamicEnabled = checked
+                }
+                Row {
+                    spacing: 10
+                    visible: !!root.accentSettings && !root.accentSettings.dynamicEnabled
+                    Rectangle {
+                        width: 30; height: 30; radius: 5
+                        color: root.accentSettings ? root.accentSettings.customColor : AppTheme.accent
+                        border.color: AppTheme.borderSubtle
+                    }
+                    ModernButton {
+                        objectName: "choosePlayerColor"
+                        text: qsTr("Выбрать свой цвет")
+                        onClicked: {
+                            playerColorDialog.selectedColor = root.accentSettings.customColor
+                            playerColorDialog.open()
+                        }
+                    }
+                }
+                Text {
+                    width: parent.width
+                    color: AppTheme.textSecondary
+                    wrapMode: Text.Wrap
+                    text: qsTr("Очередь, трек и позиция сохраняются автоматически. После запуска проигрыватель ожидает нажатия Play. Громкость и аудиовыход также запоминаются.")
+                }
                 Text {
                     width: parent.width; text: qsTr("Оформление малого проигрывателя")
                     color: AppTheme.textPrimary; font.bold: true
@@ -197,9 +235,28 @@ Item {
 
                 Text {
                     width: parent.width
-                    text: qsTr("Канал обновлений этой версии пока не настроен. Новые версии устанавливаются из полного архива. Релизы исходного YaMusic несовместимы с этой модификацией.")
+                    text: qsTr("Релизы astaro2015/YaMusic на GitHub. Проверка при запуске и каждые 6 часов.")
                     color: AppTheme.textSecondary
                     font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+                ModernCheckBox {
+                    width: parent.width
+                    text: qsTr("Сообщать о новых версиях")
+                    enabled: !!(root.controller && root.controller.updateController)
+                    checked: enabled && root.controller.updateController.autoCheckEnabled
+                    onClicked: if (enabled) root.controller.updateController.autoCheckEnabled = checked
+                }
+                ModernButton {
+                    text: root.controller && root.controller.updateController.checking
+                        ? qsTr("Проверка…") : qsTr("Проверить обновления")
+                    enabled: !!(root.controller && root.controller.updateController) && !root.controller.updateController.checking
+                    onClicked: root.controller.updateController.checkForUpdates()
+                }
+                Text {
+                    width: parent.width
+                    text: root.controller && root.controller.updateController ? root.controller.updateController.status : ""
+                    color: AppTheme.textSecondary
                     wrapMode: Text.Wrap
                 }
 

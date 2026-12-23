@@ -1,0 +1,4 @@
+Base 1.0.28: external SHA256 and all internal manifest entries verified.
+PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -p test_*.py: 70/70 PASS. Intentional malformed cache fixtures: expected failures, audit PASS.
+CMake configure attempted: Qt6Config.cmake not found (Qt >=6.9 required). No Windows compilation, live authorized API, Qt service_lifecycle or QML runtime, visual verification or resource profiling performed.
+Two new Qt service_lifecycle scenarios written, not executed. No CTest targets disabled or added. Last confirmed Windows CTest 1.0.22: 49/50.

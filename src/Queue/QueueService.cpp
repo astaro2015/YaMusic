@@ -1,5 +1,57 @@
 #include "QueueService.h"
 #include <QRandomGenerator>
+#include "../Playback/SessionTrack.h"
+#include <QSet>
+
+QJsonObject QueueService::sessionState() const {
+  QJsonArray tracks, order;
+  QHash<quint64, int> indices;
+  for (const auto &entry : m_originalTracks) {
+    indices.insert(entry.serial, int(tracks.size()));
+    tracks.append(SessionTrack::encode(entry.track));
+  }
+  for (const auto &entry : m_tracks) order.append(indices.value(entry.serial, -1));
+  return {{"tracks", tracks}, {"order", order}, {"index", m_currentIndex},
+          {"sourceTitle", m_sourceTitle}, {"sourceType", m_sourceType},
+          {"repeat", int(m_repeatMode)}, {"shuffle", m_shuffleEnabled}};
+}
+
+bool QueueService::restoreSessionState(const QJsonObject &state) {
+  if (!state.value("tracks").isArray() || !state.value("order").isArray()) return false;
+  const auto tracks = state.value("tracks").toArray(), order = state.value("order").toArray();
+  const int index = state.value("index").toInt(-2), repeat = state.value("repeat").toInt(-1);
+  if (tracks.size() > 20000 || order.size() != tracks.size() || repeat < 0 || repeat > 2 ||
+      (tracks.isEmpty() ? index != -1 : index < 0 || index >= tracks.size())) return false;
+  QList<Entry> original, ordered;
+  for (const auto &value : tracks) {
+    Track track;
+    if (!SessionTrack::decode(value, track)) return false;
+    original.append({track, quint64(original.size() + 1)});
+  }
+  QSet<int> seen;
+  for (const auto &value : order) {
+    const int i = value.toInt(-1);
+    if (i < 0 || i >= original.size() || seen.contains(i)) return false;
+    seen.insert(i);
+    ordered.append(original.at(i));
+  }
+  m_originalTracks = std::move(original);
+  m_tracks = std::move(ordered);
+  m_nextSerial = quint64(tracks.size());
+  m_currentIndex = index;
+  m_repeatMode = RepeatMode(repeat);
+  m_shuffleEnabled = state.value("shuffle").toBool();
+  m_sourceTitle = state.value("sourceTitle").toString().left(8192);
+  m_sourceType = state.value("sourceType").toString().left(256);
+  // Radio session tokens expire across launches. Keep the saved batch as a plain queue.
+  if (m_sourceType == "myWave" || m_sourceType == "station" || m_sourceType == "artistRadio")
+    m_sourceType = QStringLiteral("restored");
+  emit currentChanged();
+  emit queueChanged();
+  emit repeatModeChanged();
+  emit shuffleChanged();
+  return true;
+}
 
 QueueService::QueueService(QObject *parent) : QObject(parent) {}
 

@@ -34,6 +34,8 @@ public:
 
 signals:
   void artistReceived(const ArtistDetails &artist);
+  void artistExtrasReceived(const ArtistDetails &artist);
+  void artistLoadFailed(const QString &artistId, const QString &message);
   void artistAlbumsReceived(const QString &artistId, const QList<Album> &albums);
   void similarArtistsReceived(const QString &artistId, const QList<Artist> &artists);
   void errorOccurred(const QString &message);
@@ -41,8 +43,9 @@ signals:
   void similarArtistsFailed(const QString &artistId, const QString &message);
 
 private:
-  void loadExpandedTracks(const QString &artistId, ArtistDetails artist, int page,
+  void loadExpandedTracks(const QString &artistId, ArtistDetails artist, int page, quint64 generation,
                           std::function<void(const ArtistDetails &)> done);
+  quint64 m_artistGeneration = 0;
   quint64 m_listGeneration = 0;
   MemoryCache<ArtistDetails> m_artistCache;
   MemoryCache<QList<Album>> m_albumsCache;

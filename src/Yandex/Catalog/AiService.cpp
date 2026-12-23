@@ -116,6 +116,10 @@ bool AiService::topMatched(const QString &id,const QString &name) const {
   return it!=m_topResults.cend() && it->name==name && it->matched &&
       AiTopCache::fresh(it->checkedAt,QDateTime::currentMSecsSinceEpoch());
 }
+bool AiService::topUnconfirmed(const QString &id,const QString &name) const {
+  const auto it=m_topResults.constFind(id);
+  return it!=m_topResults.cend() && it->name==name && !topMatched(id,name);
+}
 QString AiService::topStatus(const QString &id,const QString &name) const {
   if(!AiArtistList::validId(id)||name.trimmed().isEmpty())return QStringLiteral("iimuzyka.top: нет ID исполнителя онлайн-трека");
   if(id==m_topPendingId&&name==m_topPendingName)return QStringLiteral("iimuzyka.top: проверка карточки ID %1…").arg(id);
@@ -141,7 +145,8 @@ bool AiService::checkTopArtist(const QString &id,const QString &name,bool manual
   if(m_topLastRequest.isValid()&&m_topLastRequest.elapsed()<5000)return false;
   const QUrl url(QStringLiteral("https://iimuzyka.top/")+id);
   QNetworkRequest request(url);
-  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::UserVerifiedRedirectPolicy);
+  request.setMaximumRedirectsAllowed(3);
   request.setAttribute(QNetworkRequest::CookieLoadControlAttribute,QNetworkRequest::Manual);
   request.setAttribute(QNetworkRequest::CookieSaveControlAttribute,QNetworkRequest::Manual);
   request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute,QNetworkRequest::Manual);
@@ -151,6 +156,16 @@ bool AiService::checkTopArtist(const QString &id,const QString &name,bool manual
   m_topPendingId=id;m_topPendingName=name;m_topLastRequest.start();
   QNetworkReply *reply=boundedReply(m_network->get(request),AiTopPage::maxBytes,12000);
   m_topReply=reply; const auto epoch=m_topEpoch;
+  connect(reply,&QNetworkReply::redirected,this,[reply,id](const QUrl &target){
+    const auto destination=reply->url().resolved(target);
+    const auto kind=AiTopPage::redirectTarget(destination,id);
+    if(kind==AiTopPage::Redirect::Artist) reply->redirectAllowed();
+    else {
+      reply->setProperty("topRedirectHome",kind==AiTopPage::Redirect::Home);
+      reply->setProperty("topRedirectRejected",true);
+      reply->abort();
+    }
+  });
   const auto finish=[this,reply,id,name,url,epoch](){
     if(epoch!=m_topEpoch||m_topReply.data()!=reply){reply->deleteLater();return;}
     const int http=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -162,13 +177,19 @@ bool AiService::checkTopArtist(const QString &id,const QString &name,bool manual
     }
     bool matched=false;
     QString message;
-    if(boundedReplyRejected(reply))message=QStringLiteral("превышен лимит ответа или времени проверки");
-    else if(http==404||http==410)message=QStringLiteral("карточка недоступна (HTTP %1); не доказательство отсутствия ИИ").arg(http);
-    else if(http>=300&&http<400)message=QStringLiteral("перенаправление HTTP %1; не принято").arg(http);
-    else if(http==429||http==503)message=QStringLiteral("сервер вернул HTTP %1; пауза запросов %2 с").arg(http).arg(m_topBackoffMs/1000);
-    else if(http!=0&&http!=200)message=QStringLiteral("сервер вернул HTTP %1").arg(http);
+    if(reply->property("topRedirectHome").toBool())
+      message=QStringLiteral("карточка по этому ID не получена: сайт отправил на главную; AI-статус неизвестен");
+    else if(reply->property("topRedirectRejected").toBool() || (http>=300&&http<400))
+      message=QStringLiteral("проверка недоступна: перенаправление не ведёт на карточку этого исполнителя (HTTP %1)").arg(http);
+    else if(boundedReplyRejected(reply))message=QStringLiteral("проверка недоступна: превышен лимит ответа или времени");
+    else if(http==404||http==410)message=QStringLiteral("карточка не найдена (HTTP %1); AI-статус неизвестен").arg(http);
+    else if(http==403 && reply->rawHeader("cf-mitigated").toLower()=="challenge")
+      message=QStringLiteral("проверка недоступна: сайт требует проверку Cloudflare (HTTP 403)");
+    else if(http==429||http==503)message=QStringLiteral("проверка недоступна: HTTP %1; пауза запросов %2 с").arg(http).arg(m_topBackoffMs/1000);
+    else if(http!=0&&http!=200)message=QStringLiteral("проверка недоступна: сервер вернул HTTP %1").arg(http);
     else if(reply->error()!=QNetworkReply::NoError)message=QStringLiteral("сетевая ошибка Qt %1 (HTTP %2)").arg(int(reply->error())).arg(http);
-    else if(reply->url()!=url)message=QStringLiteral("адрес ответа не совпал с запрошенным ID");
+    else if(AiTopPage::redirectTarget(reply->url(),id)!=AiTopPage::Redirect::Artist)
+      message=QStringLiteral("адрес ответа не совпал с запрошенным ID");
     else if(!body)message=QStringLiteral("нет полного успешного HTTP-ответа");
     else {
       const auto result=AiTopPage::inspect(*body,name);

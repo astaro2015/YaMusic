@@ -3,6 +3,7 @@
 #include "../Update/ReleaseInfo.h"
 #include <QObject>
 #include <QString>
+#include <QTimer>
 
 namespace Update {
 class UpdateChecker;
@@ -93,4 +94,5 @@ private:
   bool m_manualCheck = false;
   bool m_autoCheckEnabled = false;
   bool m_readyToRestart = false;
+  QTimer m_autoCheckTimer;
 };

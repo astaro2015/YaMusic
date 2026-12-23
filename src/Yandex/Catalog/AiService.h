@@ -48,6 +48,7 @@ public:
   void clearTopCache();
   QString topStatus(const QString &id,const QString &name) const;
   bool topMatched(const QString &id,const QString &name) const;
+  bool topUnconfirmed(const QString &id,const QString &name) const;
   // False only when temporarily busy / rate limited.
   int topRetryDelayMs() const;
   bool checkTopArtist(const QString &id,const QString &name,bool manual=false);

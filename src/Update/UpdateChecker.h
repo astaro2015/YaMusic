@@ -51,12 +51,13 @@ signals:
   void checkFailed(const QString &message);
 
 private:
+  friend class UpdateCheckerTest;
   void handleReply(QNetworkReply *reply);
   ReleaseInfo releaseFromJson(const QJsonObject &object) const;
 
   QNetworkAccessManager *m_network = nullptr;
   QPointer<QNetworkReply> m_reply;
-  QString m_repository = QStringLiteral("andfriden/YaMusic");
+  QString m_repository = QStringLiteral("astaro2015/YaMusic");
   QString m_currentVersion;
   ReleaseInfo m_release;
   bool m_checking = false;

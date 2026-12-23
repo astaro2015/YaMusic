@@ -116,5 +116,9 @@ void AppController::setShuffle(bool enabled) {
 }
 
 void AppController::seek(qint64 position) {
+  if (m_playbackController->seekRestored(position)) {
+    emit positionChanged();
+    return;
+  }
   m_playerService->seek(position);
 }

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
         YaMusic
-        VERSION 1.0.28
+        VERSION 1.0.31
         LANGUAGES CXX
 )
 message(STATUS "YaMusic source version: ${PROJECT_VERSION}")
@@ -1140,6 +1140,10 @@ qt_add_executable(tst_queue_audit tests/tst_queue_audit.cpp src/Queue/QueueServi
 set_target_properties(tst_queue_audit PROPERTIES MACOSX_BUNDLE FALSE WIN32_EXECUTABLE FALSE)
 target_link_libraries(tst_queue_audit PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME queue_audit COMMAND tst_queue_audit)
+qt_add_executable(tst_update_checker tests/tst_update_checker.cpp src/Update/UpdateChecker.cpp src/Update/UpdateChecker.h)
+set_target_properties(tst_update_checker PROPERTIES MACOSX_BUNDLE FALSE WIN32_EXECUTABLE FALSE)
+target_link_libraries(tst_update_checker PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+add_test(NAME update_checker COMMAND tst_update_checker)
 qt_add_executable(tst_audio_output tests/tst_audio_output.cpp src/Player/PlayerService.cpp src/Core/PlaybackSettingsController.cpp src/Core/AudioQualityController.cpp src/Core/AudioQualityController.h src/Core/ThemeController.cpp src/Core/ThemeController.h)
 set_target_properties(tst_audio_output PROPERTIES MACOSX_BUNDLE FALSE WIN32_EXECUTABLE FALSE)
 target_link_libraries(tst_audio_output PRIVATE Qt6::Core Qt6::Multimedia Qt6::Test)

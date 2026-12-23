@@ -218,14 +218,15 @@ void ArtistService::loadSimilarArtists(const QString &id) {
 }
 
 void ArtistService::loadArtist(const QString &id) {
+  const QString artistId = id.trimmed();
+  const quint64 generation = ++m_artistGeneration;
   if (!ensureAuthenticated()) {
+    emit artistLoadFailed(artistId, "Токен Яндекс Музыки не установлен");
     emit errorOccurred("Токен Яндекс Музыки не установлен");
     return;
   }
-
-  const QString artistId = id.trimmed();
-
   if (artistId.isEmpty()) {
+    emit artistLoadFailed(artistId, "ID исполнителя не указан");
     emit errorOccurred("ID исполнителя не указан");
     return;
   }
@@ -237,25 +238,63 @@ void ArtistService::loadArtist(const QString &id) {
     return;
   }
 
-  // Догружаем популярные альбомы, последний релиз и похожих исполнителей параллельно.
-  // Ждём все три ответа через счётчик completed, затем собираем финальный объект.
-  auto loadAdditionalData = [this, artistId](const ArtistDetails &sourceArtist) {
-    auto artistData = std::make_shared<ArtistDetails>(sourceArtist);
-    auto completed = std::make_shared<int>(0);
-
-    auto finalize = [this, artistData, artistId, completed]() {
-      ++(*completed);
-      if (*completed < 3) {
-        return;
+  // All five requests are independent. Publish the primary card once
+  // metadata and tracks are ready, without waiting for the auxiliary panels.
+  auto artistData = std::make_shared<ArtistDetails>();
+  auto brief = std::make_shared<ArtistDetails>();
+  auto expanded = std::make_shared<ArtistDetails>();
+  auto briefReady = std::make_shared<bool>(false);
+  auto tracksReady = std::make_shared<bool>(false);
+  auto primaryPublished = std::make_shared<bool>(false);
+  auto extrasPublished = std::make_shared<bool>(false);
+  auto completed = std::make_shared<int>(0);
+  auto publish = [this, artistId, generation, artistData, brief, expanded,
+                  briefReady, tracksReady, primaryPublished, extrasPublished, completed]() {
+    if (generation != m_artistGeneration || !*briefReady || !*tracksReady) return;
+    if (!*primaryPublished) {
+      QSet<QString> seen;
+      for (const Track &track : brief->tracks) seen.insert(track.id);
+      for (const Track &track : expanded->tracks) {
+        if (brief->tracks.size() >= 100) break;
+        if (seen.contains(track.id)) continue;
+        seen.insert(track.id);
+        brief->tracks.append(track);
       }
+      brief->trackExpansionFailed = expanded->trackExpansionFailed;
+      restoreArtistName(*brief);
+      restoreArtistArtwork(*brief);
+      *primaryPublished = true;
+      // If extras arrived first, include them in the first emission and cache.
+      if (*completed == 3) {
+        brief->popularAlbums = artistData->popularAlbums;
+        brief->newRelease = artistData->newRelease;
+        brief->similarArtists = artistData->similarArtists;
+        restoreSimilarArtistArtwork(*brief);
+        *extrasPublished = true;
+        if (!brief->trackExpansionFailed) m_artistCache.put(artistId, *brief);
+      }
+      emit artistReceived(*brief);
+    }
+    if (generation != m_artistGeneration || *completed != 3 || *extrasPublished) return;
+    // Secondary data must not reset the track model or navigate to another page.
+    brief->popularAlbums = artistData->popularAlbums;
+    brief->newRelease = artistData->newRelease;
+    brief->similarArtists = artistData->similarArtists;
+    restoreSimilarArtistArtwork(*brief);
+    *extrasPublished = true;
+    if (!brief->trackExpansionFailed) m_artistCache.put(artistId, *brief);
+    emit artistExtrasReceived(*brief);
+  };
+  auto finalize = [completed, publish]() { ++(*completed); publish(); };
+  loadExpandedTracks(artistId, ArtistDetails{}, 0, generation,
+                     [expanded, tracksReady, publish](const ArtistDetails &result) {
+    *expanded = result;
+    *tracksReady = true;
+    publish();
+  });
 
-      restoreArtistName(*artistData);
-      restoreArtistArtwork(*artistData);
-      restoreSimilarArtistArtwork(*artistData);
-      if (!artistData->trackExpansionFailed) m_artistCache.put(artistId, *artistData);
-      emit artistReceived(*artistData);
-    };
-
+  // Secondary panels are fetched concurrently with brief-info and tracks.
+  {
     QUrlQuery popularQuery;
     popularQuery.addQueryItem("page", "0");
     popularQuery.addQueryItem("page-size", "5");
@@ -266,7 +305,8 @@ void ArtistService::loadArtist(const QString &id) {
     QNetworkReply *popularAlbumsReply = m_yandexClient->get(popularAlbumsPath);
 
     connect(popularAlbumsReply, &QNetworkReply::finished, this,
-            [artistData, popularAlbumsReply, finalize]() {
+            [this, artistData, popularAlbumsReply, finalize, generation]() {
+              if (generation != m_artistGeneration) { popularAlbumsReply->deleteLater(); return; }
               const QByteArray data = boundedReadAll(popularAlbumsReply);
 
               if (boundedReplyError(popularAlbumsReply) == QNetworkReply::NoError) {
@@ -301,7 +341,8 @@ void ArtistService::loadArtist(const QString &id) {
     QNetworkReply *newestAlbumReply = m_yandexClient->get(newestAlbumPath);
 
     connect(newestAlbumReply, &QNetworkReply::finished, this,
-            [artistData, newestAlbumReply, finalize]() {
+            [this, artistData, newestAlbumReply, finalize, generation]() {
+              if (generation != m_artistGeneration) { newestAlbumReply->deleteLater(); return; }
               const QByteArray data = boundedReadAll(newestAlbumReply);
 
               if (boundedReplyError(newestAlbumReply) == QNetworkReply::NoError) {
@@ -325,7 +366,8 @@ void ArtistService::loadArtist(const QString &id) {
     const auto similarPath = QStringLiteral("/artists/%1/similar").arg(artistId);
     QNetworkReply *similarReply = m_yandexClient->get(similarPath);
 
-    connect(similarReply, &QNetworkReply::finished, this, [artistData, similarReply, finalize]() {
+    connect(similarReply, &QNetworkReply::finished, this, [this, artistData, similarReply, finalize, generation]() {
+              if (generation != m_artistGeneration) { similarReply->deleteLater(); return; }
       const QByteArray data = boundedReadAll(similarReply);
 
       if (boundedReplyError(similarReply) == QNetworkReply::NoError) {
@@ -364,16 +406,18 @@ void ArtistService::loadArtist(const QString &id) {
       similarReply->deleteLater();
       finalize();
     });
-  };
+  }
 
   const auto infoPath = QStringLiteral("/artists/%1/brief-info").arg(artistId);
   QNetworkReply *infoReply = m_yandexClient->get(infoPath);
 
   connect(infoReply, &QNetworkReply::finished, this,
-          [this, infoReply, artistId, loadAdditionalData]() {
+          [this, infoReply, artistId, generation, brief, briefReady, publish]() {
+            if (generation != m_artistGeneration) { infoReply->deleteLater(); return; }
             const QByteArray data = boundedReadAll(infoReply);
 
             if (boundedReplyError(infoReply) != QNetworkReply::NoError) {
+              emit artistLoadFailed(artistId, infoReply->errorString());
               emit errorOccurred(infoReply->errorString());
               infoReply->deleteLater();
               return;
@@ -383,6 +427,7 @@ void ArtistService::loadArtist(const QString &id) {
             const QJsonDocument document = QJsonDocument::fromJson(data, &parseError);
 
             if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+              emit artistLoadFailed(artistId, "Некорректный ответ исполнителя");
               emit errorOccurred("Некорректный ответ исполнителя");
               infoReply->deleteLater();
               return;
@@ -399,6 +444,7 @@ void ArtistService::loadArtist(const QString &id) {
             }
 
             if (artistObject.isEmpty()) {
+              emit artistLoadFailed(artistId, "Ответ исполнителя пуст");
               emit errorOccurred("Ответ исполнителя пуст");
               infoReply->deleteLater();
               return;
@@ -439,14 +485,15 @@ void ArtistService::loadArtist(const QString &id) {
             }
             artist.popularTrackCount = int(artist.tracks.size());
             infoReply->deleteLater();
-            // brief-info is only a preview, not a complete artist track list.
-            // Keep its explicitly popular prefix and append unique catalog tracks.
-            loadExpandedTracks(artistId, std::move(artist), 0, loadAdditionalData);
+            *brief = std::move(artist);
+            *briefReady = true;
+            publish();
           });
 }
 
 void ArtistService::loadExpandedTracks(const QString &artistId, ArtistDetails artist, int page,
-                                      std::function<void(const ArtistDetails &)> done) {
+                                      quint64 generation, std::function<void(const ArtistDetails &)> done) {
+  if (generation != m_artistGeneration) return;
   constexpr int trackLimit = 100;
   constexpr int pageLimit = 5;
   if (artist.tracks.size() >= trackLimit || page >= pageLimit) {
@@ -459,7 +506,8 @@ void ArtistService::loadExpandedTracks(const QString &artistId, ArtistDetails ar
   const QString path = QStringLiteral("/artists/%1/tracks?").arg(artistId) + query.toString(QUrl::FullyEncoded);
   QNetworkReply *reply = m_yandexClient->get(path);
   connect(reply, &QNetworkReply::finished, this,
-          [this, reply, artistId, artist = std::move(artist), page, done = std::move(done)]() mutable {
+          [this, reply, artistId, artist = std::move(artist), page, generation, done = std::move(done)]() mutable {
+    if (generation != m_artistGeneration) { reply->deleteLater(); return; }
     const QByteArray bytes = boundedReadAll(reply);
     const auto error = boundedReplyError(reply);
     reply->deleteLater();
@@ -496,7 +544,7 @@ void ArtistService::loadExpandedTracks(const QString &artistId, ArtistDetails ar
     const bool more = perPage > 0 && qint64(page + 1) * perPage < total
         && !tracks.isEmpty() && (page == 0 || artist.tracks.size() > before);
     if (more && artist.tracks.size() < trackLimit && page + 1 < pageLimit) {
-      loadExpandedTracks(artistId, std::move(artist), page + 1, std::move(done));
+      loadExpandedTracks(artistId, std::move(artist), page + 1, generation, std::move(done));
       return;
     }
     done(artist);

@@ -71,7 +71,7 @@ class ButtonStyle(unittest.TestCase):
                       'AppTheme.textPrimary', 'AppTheme.textSecondary',
                       'control.checked', 'control.visualFocus', 'Text.Wrap', 'Qt.StrongFocus']:
             self.assertIn(token, code)
-        self.assertEqual(read('qml/Pages/SettingsPage.qml').count('ModernCheckBox {'), 18)
+        self.assertEqual(read('qml/Pages/SettingsPage.qml').count('ModernCheckBox {'), 20)
         self.assertIn('Components/ModernCheckBox.qml', read('CMakeLists.txt'))
         self.assertIn('get_filename_component(_name "${_file}" NAME_WE)', read('CMakeLists.txt'))
         self.assertIn('${_name} 1.0 ${_rel}', read('CMakeLists.txt'))
@@ -92,13 +92,13 @@ class ButtonStyle(unittest.TestCase):
         self.assertIn('get_filename_component(_name "${_file}" NAME_WE)', read('CMakeLists.txt'))
         self.assertIn('${_name} 1.0 ${_rel}', read('CMakeLists.txt'))
 
-    def test_no_upstream_update_channel(self):
+    def test_own_github_update_channel(self):
         source = read('src/Core/UpdateController.cpp')
-        self.assertNotIn('m_checker->check()', source)
-        self.assertIn('m_autoCheckEnabled = false', source)
+        self.assertIn('m_checker->check()', source)
+        self.assertIn('astaro2015/YaMusic', read('src/Update/UpdateChecker.h'))
         settings = read('qml/Pages/SettingsPage.qml')
-        self.assertNotIn('checkForUpdates()', settings)
-        self.assertIn('Канал обновлений этой версии пока не настроен', settings)
+        self.assertIn('checkForUpdates()', settings)
+        self.assertIn('Сообщать о новых версиях', settings)
 
     def test_normalization_keeps_db_and_padding(self):
         code = read('qml/Components/NowPlayingBar.qml')

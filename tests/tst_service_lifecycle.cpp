@@ -222,6 +222,62 @@ private slots:
     service.loadArtist("7");
     QCOMPARE(results.size(), 2); QCOMPARE(trackQueries.size(), 2);
   }
+  void artistFirstPublicationContains100TracksWithoutWaitingForExtras() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestArtistService service(&auth);
+    QStringList queries;
+    service.client->response = [&](const QString &path) -> Response {
+      queries.append(path);
+      if (path.endsWith("/brief-info"))
+        return {R"({"result":{"artist":{"id":"7","name":"artist"},"popularTracks":[{"id":"2"},{"id":"1"}]}})",30};
+      if (path.contains("/tracks?")) {
+        QJsonArray tracks;
+        for (int i=1;i<=100;++i) tracks.append(QJsonObject{{"id",QString::number(i)}});
+        return {QJsonDocument(QJsonObject{{"result",QJsonObject{{"tracks",tracks}}}}).toJson(),0};
+      }
+      if (path.endsWith("/similar")) return {R"({"result":{"artists":[{"id":"8","name":"similar"}]}})",600};
+      return {R"({"result":{}})",0};
+    };
+    QList<ArtistDetails> primary, extras;
+    connect(&service,&ArtistService::artistReceived,this,[&](const ArtistDetails &a){primary.append(a);});
+    connect(&service,&ArtistService::artistExtrasReceived,this,[&](const ArtistDetails &a){extras.append(a);});
+    service.loadArtist("7");
+    QCOMPARE(queries.size(),5);
+    QVERIFY(queries.first().contains("/tracks?page=0&page-size=100"));
+    QTRY_COMPARE(primary.size(),1);
+    QCOMPARE(primary.first().tracks.size(),100);
+    QCOMPARE(primary.first().tracks.first().id,QString("2"));
+    QCOMPARE(primary.first().tracks.at(1).id,QString("1"));
+    QVERIFY(primary.first().similarArtists.isEmpty());
+    QTRY_COMPARE(extras.size(),1);
+    QCOMPARE(extras.first().similarArtists.size(),1);
+    QCOMPARE(primary.size(),1);
+    service.loadArtist("7");
+    QCOMPARE(primary.size(),2);
+    QCOMPARE(queries.size(),5);
+    QCOMPARE(primary.last().similarArtists.size(),1);
+  }
+  void artistOldRepliesCannotReplaceNewCard() {
+    YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
+    TestArtistService service(&auth);
+    QStringList queries, received, extras;
+    service.client->response = [&](const QString &path) -> Response {
+      queries.append(path);
+      const bool old=path.contains("/7/");
+      if(path.endsWith("/brief-info")) return {old ? QByteArray("broken json") : QByteArray(R"({"result":{"id":"8","name":"new"}})"),old?150:0};
+      if(path.contains("/tracks?")) return {R"({"result":{"tracks":[{"id":"10"}],"pager":{"perPage":1,"total":5}}})",old?150:0};
+      return {R"({"result":{}})",old?150:0};
+    };
+    int errors=0;
+    connect(&service,&ArtistService::artistReceived,this,[&](const ArtistDetails&a){received.append(a.requestedId);});
+    connect(&service,&ArtistService::artistExtrasReceived,this,[&](const ArtistDetails&a){extras.append(a.requestedId);});
+    connect(&service,&ArtistService::errorOccurred,this,[&](const QString&){++errors;});
+    service.loadArtist("7"); service.loadArtist("8");
+    QTRY_COMPARE(received,QStringList({"8"})); QTest::qWait(250);
+    QCOMPARE(received,QStringList({"8"})); QCOMPARE(errors,0);
+    for (const QString &id:extras) QCOMPARE(id,QString("8"));
+    for (const QString &path:queries) QVERIFY(!path.contains("/7/tracks?page=1"));
+  }
   void artistTracksFailurePreservesPopularPreview() {
     YandexAuth auth; QVERIFY(auth.setToken("local-test-placeholder"));
     TestArtistService service(&auth);

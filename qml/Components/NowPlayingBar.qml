@@ -55,6 +55,8 @@ Rectangle {
     // Бейджи текущего трека: AI и «Без цензуры». Считаем через контроллер,
     // ревизии пересчитывают привязку после загрузки списков.
     readonly property bool currentTopMatch: root.hasTrack && !root.currentTrackAi && root.controller.aiTopMatched === true
+    readonly property bool currentTopUnconfirmed: root.hasTrack && !root.currentTrackAi &&
+        !root.currentTopMatch && root.controller.aiTopUnconfirmed === true
     readonly property bool currentBitPerfect: root.hasTrack && root.playing &&
         !!root.controller.playbackSettingsController && root.controller.playbackSettingsController.bitPerfectCandidate === true
 
@@ -315,9 +317,18 @@ Rectangle {
                 Row {
                     Layout.fillWidth: true
 
-                    visible: root.hasTrack && (root.currentTrackAi || root.currentTrackUncensored || root.currentBitPerfect || root.currentTopMatch)
+                    visible: root.hasTrack && (root.currentTrackAi || root.currentTrackUncensored || root.currentBitPerfect || root.currentTopMatch || root.currentTopUnconfirmed)
                     spacing: 4
 
+                    Badge {
+                        objectName: "aiCheckUnconfirmedBadge"
+                        visible: root.currentTopUnconfirmed
+                        text: qsTr("AI: не проверено")
+                        badgeColor: AppTheme.textMuted
+                        ToolTip.visible: topUnconfirmedHover.hovered
+                        ToolTip.text: root.hasController ? root.controller.aiTopStatus : ""
+                        HoverHandler { id: topUnconfirmedHover }
+                    }
                     Badge {
                         visible: root.currentTopMatch
                         text: "AI?"
@@ -817,33 +828,58 @@ Rectangle {
                     id: progressArea
 
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 12
+                    Layout.preferredHeight: 16
+
+                    readonly property real progress: root.controller && root.controller.duration > 0
+                        ? Math.max(0, Math.min(1, root.controller.position / root.controller.duration))
+                        : 0
+                    // Keep the cover hue while making the played portion readable.
+                    readonly property color progressColor: Qt.hsla(
+                        root.playerAccent.hslHue, root.playerAccent.hslSaturation,
+                        AppTheme.dark ? Math.max(0.65, root.playerAccent.hslLightness)
+                                      : Math.min(0.40, root.playerAccent.hslLightness), 1)
 
                     Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left
                         anchors.right: parent.right
 
-                        height: 4
-                        radius: 2
+                        height: progressMouse.containsMouse ? 6 : 4
+                        radius: height / 2
+
+                        Behavior on height { NumberAnimation { duration: 120 } }
 
                         color: AppTheme.panelSecondary
 
                         Rectangle {
-                            width: root.controller && root.controller.duration > 0
-                                ? parent.width * Math.max(0, Math.min(1,
-                                    root.controller.position / root.controller.duration))
-                                : 0
+                            width: parent.width * progressArea.progress
 
                             height: parent.height
-                            radius: 2
+                            radius: height / 2
 
-                            color: root.playerAccent
+                            color: progressArea.progressColor
                         }
                     }
 
+                    Rectangle {
+                        width: progressMouse.containsMouse ? 12 : 8
+                        height: width
+                        radius: width / 2
+                        x: Math.max(0, Math.min(parent.width - width,
+                            parent.width * progressArea.progress - width / 2))
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: AppTheme.textPrimary
+                        border.width: 1
+                        border.color: AppTheme.panel
+                        visible: !!root.controller && root.controller.duration > 0
+
+                        Behavior on width { NumberAnimation { duration: 120 } }
+                    }
+
                     MouseArea {
+                        id: progressMouse
                         anchors.fill: parent
+                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
 
                         onClicked: function(mouse) {

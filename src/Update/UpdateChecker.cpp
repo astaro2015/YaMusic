@@ -1,4 +1,5 @@
 #include "UpdateChecker.h"
+#include "../Yandex/BoundedReply.h"
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -105,23 +106,30 @@ void UpdateChecker::check() {
   request.setHeader(QNetworkRequest::UserAgentHeader,
                     QStringLiteral("YaMusic/%1").arg(m_currentVersion));
   request.setRawHeader("Accept", "application/vnd.github+json");
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+  request.setTransferTimeout(10000);
 
-  QNetworkReply *reply = m_network->get(request);
+  QNetworkReply *reply = boundedReply(m_network->get(request), 2 * 1024 * 1024, 15000);
   m_reply = reply;
   connect(reply, &QNetworkReply::finished, this, [this, reply]() { handleReply(reply); });
+  if (reply->isFinished()) handleReply(reply);
 }
 
 void UpdateChecker::handleReply(QNetworkReply *reply) {
+  if (m_reply != reply) return;
+  m_reply.clear();
   m_checking = false;
   reply->deleteLater();
 
-  if (reply->error() != QNetworkReply::NoError) {
+  const auto body = boundedSuccessfulBody(reply);
+  if (!body) {
     emit checkingChanged();
-    emit checkFailed(reply->errorString());
+    emit checkFailed(QStringLiteral("GitHub недоступен или вернул неполный ответ (HTTP %1)")
+        .arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()));
     return;
   }
 
-  const QByteArray data = reply->readAll();
+  const QByteArray data = *body;
   QJsonParseError parseError;
   const QJsonDocument document = QJsonDocument::fromJson(data, &parseError);
 
@@ -137,6 +145,7 @@ void UpdateChecker::handleReply(QNetworkReply *reply) {
     if (!value.isObject()) continue;
     const QJsonObject object = value.toObject();
     if (object.value(QStringLiteral("draft")).toBool()) continue;
+    if (object.value(QStringLiteral("prerelease")).toBool()) continue;
 
     const ReleaseInfo release = releaseFromJson(object);
 
@@ -171,6 +180,9 @@ ReleaseInfo UpdateChecker::releaseFromJson(const QJsonObject &object) const {
   release.title = object.value(QStringLiteral("name")).toString();
   release.notes = object.value(QStringLiteral("body")).toString();
   release.pageUrl = object.value(QStringLiteral("html_url")).toString();
+  if (release.pageUrl.scheme() != "https" || release.pageUrl.host() != "github.com" ||
+      !release.pageUrl.userInfo().isEmpty() ||
+      !release.pageUrl.path().startsWith("/" + m_repository + "/releases/tag/")) return {};
   release.publishedAt =
       QDateTime::fromString(object.value(QStringLiteral("published_at")).toString(), Qt::ISODate);
 

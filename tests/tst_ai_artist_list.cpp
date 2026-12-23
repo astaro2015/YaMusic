@@ -11,6 +11,18 @@
 class AiArtistListTest : public QObject {
   Q_OBJECT
 private slots:
+  void topRedirectsKeepArtistIdentity() {
+    using R = AiTopPage::Redirect;
+    const QUrl original("https://iimuzyka.top/971145");
+    QCOMPARE(AiTopPage::redirectTarget(original.resolved(QUrl("/971145/")), "971145"), R::Artist);
+    QCOMPARE(AiTopPage::redirectTarget(original.resolved(QUrl("/")), "971145"), R::Home);
+    for (const auto &url : {"https://iimuzyka.top/7598038", "http://iimuzyka.top/971145",
+                            "https://example.com/971145", "https://iimuzyka.top:444/971145",
+                            "https://user@iimuzyka.top/971145", "https://iimuzyka.top/971145?q=1",
+                            "https://iimuzyka.top/971145#other"}) {
+      QCOMPARE(AiTopPage::redirectTarget(QUrl(url), "971145"), R::Rejected);
+    }
+  }
   void aiTopPageRequiresMatchingTitleAndHeading() {
     const auto html=QStringLiteral("<title>PHURS - ИИ Музыка TOP</title><h1>PHURS</h1>").toUtf8();
     QVERIFY(AiTopPage::matches(html,QStringLiteral("PHURS")));

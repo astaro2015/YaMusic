@@ -36,6 +36,19 @@ ApplicationWindow {
 
     Component.onCompleted: {
         AppTheme.dark = appController.themeController.darkTheme
+        if (appController.updateController.updateAvailable) updateDialog.open()
+    }
+
+    UpdateDialog {
+        id: updateDialog
+        controller: appController
+    }
+    Connections {
+        target: appController.updateController
+        function onStateChanged() {
+            if (appController.updateController.updateAvailable && !updateDialog.opened)
+                updateDialog.open()
+        }
     }
 
     Connections {

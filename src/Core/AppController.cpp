@@ -30,6 +30,9 @@
 #include "../Ynison/YnisonClient.h"
 #include "../Ynison/YnisonReporter.h"
 #include "PlayerAccentService.h"
+#include "../Playback/SessionTrack.h"
+#include <QSaveFile>
+#include <QStandardPaths>
 
 #include <QClipboard>
 #include <QPointer>
@@ -337,10 +340,63 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
             if (!currentTrackLocal() && currentTrackId() == trackId) m_similarTracksModel->setSimilarTracks(tracks);
           });
 
+  restorePlaybackSession();
+  m_sessionSaveTimer.setSingleShot(true);
+  m_sessionSaveTimer.setInterval(700);
+  connect(&m_sessionSaveTimer, &QTimer::timeout, this, &AppController::savePlaybackSession);
+  const auto changed = [this] { m_sessionSaveTimer.start(); };
+  connect(m_queueService, &QueueService::queueChanged, this, changed);
+  connect(m_queueService, &QueueService::currentChanged, this, changed);
+  connect(m_queueService, &QueueService::repeatModeChanged, this, changed);
+  connect(m_queueService, &QueueService::shuffleChanged, this, changed);
+  connect(m_playbackController, &PlaybackController::currentTrackChanged, this, changed);
+  connect(m_playbackController, &PlaybackController::stateChanged, this, changed);
+  m_sessionCheckpoint.setInterval(10000);
+  connect(&m_sessionCheckpoint, &QTimer::timeout, this, &AppController::savePlaybackSession);
+  m_sessionCheckpoint.start();
+  connect(qApp, &QCoreApplication::aboutToQuit, this, &AppController::savePlaybackSession);
   // Startup account request is owned by AuthController, after UI initialization.
 }
 
+void AppController::savePlaybackSession() {
+  if (m_queueService->count() > 20000) return;
+  const auto directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+  if (directory.isEmpty() || !QDir().mkpath(directory)) return;
+  QJsonObject state{{"schema", 1}, {"queue", m_queueService->sessionState()},
+                    {"position", qMax(qint64(0), position())}};
+  const auto track = m_playbackController->currentTrack();
+  if (!track.id.isEmpty()) state.insert("currentTrack", SessionTrack::encode(track));
+  const auto bytes = QJsonDocument(state).toJson(QJsonDocument::Compact);
+  if (bytes.size() > 16 * 1024 * 1024) return;
+  QSaveFile file(directory + QStringLiteral("/playback-session.json"));
+  if (!file.open(QIODevice::WriteOnly)) return;
+  if (file.write(bytes) != bytes.size()) { file.cancelWriting(); return; }
+  if (!file.commit()) qWarning("Cannot save playback session");
+}
+
+void AppController::restorePlaybackSession() {
+  const auto directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+  if (directory.isEmpty()) return;
+  QFile file(directory + QStringLiteral("/playback-session.json"));
+  if (!file.open(QIODevice::ReadOnly) || file.size() > 16 * 1024 * 1024) return;
+  const auto document = QJsonDocument::fromJson(file.read(16 * 1024 * 1024 + 1));
+  if (!document.isObject()) return;
+  const auto state = document.object();
+  const auto savedPosition = state.value("position").toInteger(-1);
+  if (state.value("schema").toInt() != 1 || !state.value("queue").isObject() ||
+      savedPosition < 0 || savedPosition > 86400000) return;
+  Track track;
+  if (state.contains("currentTrack") && !SessionTrack::decode(state.value("currentTrack"), track)) return;
+  if (!m_queueService->restoreSessionState(state.value("queue").toObject())) return;
+  if (!track.id.isEmpty()) m_playbackController->restoreTrack(track, savedPosition);
+  emit positionChanged();
+  emit durationChanged();
+}
+
 AppController::~AppController() {
+  m_sessionSaveTimer.stop();
+  m_sessionCheckpoint.stop();
+  savePlaybackSession();
   setMiniMeterWindow(nullptr, false);
   // Cancel catalogue callbacks before audio shutdown can emit track changes.
   ++m_aiCreditsEpoch;
@@ -696,25 +752,10 @@ void AppController::connectPlayback() {
               }
 
             } else if (sourceType == "artist") {
-              const SimilarArtistsModel *similar =
-                  m_artistController->similarArtistsModel();
-
-              if (similar->count() <= 0) {
-                return;
-              }
-
-              const Artist first =
-                  similar->artistAt(0);
-
-              if (first.id.isEmpty()) {
-                return;
-              }
-
-              loadArtist(first.id);
-
-              emit statusChanged(
-                  QStringLiteral("Похожий исполнитель: %1")
-                      .arg(first.name));
+              // A finite artist list is not radio. Never replace the open
+              // catalog page because a playback queue finished.
+              emit statusChanged(QStringLiteral("Список треков исполнителя завершён"));
+              return;
 
             } else if (sourceType == "album") {
               const QString artistId = m_albumController->currentArtistId();
@@ -1277,6 +1318,15 @@ bool AppController::aiTopMatched() const {
   }
   return false;
 }
+bool AppController::aiTopUnconfirmed() const {
+  const auto track=m_playbackController->currentTrack();
+  if(track.isLocal()||isLocalTrackId(track.id))return false;
+  for(qsizetype i=0;i<qMin<qsizetype>(track.artists.size(),16);++i){
+    const auto &artist=track.artists.at(i);
+    if(m_aiService->topUnconfirmed(artist.id,artist.name))return true;
+  }
+  return false;
+}
 void AppController::checkAiTopArtist() {
   const auto track=m_playbackController->currentTrack();
   if(track.isLocal()||isLocalTrackId(track.id)||track.artists.isEmpty()||m_aiTopManual)return;
@@ -1775,10 +1825,12 @@ DownloadService *AppController::downloadService() const {
 }
 
 qint64 AppController::position() const {
+  if (m_playbackController->pendingPosition() >= 0) return m_playbackController->pendingPosition();
   return m_playerService->position();
 }
 
 qint64 AppController::duration() const {
+  if (m_playbackController->pendingPosition() >= 0) return m_playbackController->currentTrack().durationMs;
   return m_playerService->duration();
 }
 

@@ -10,6 +10,7 @@ class ArtistModel final : public TrackListModelBase {
   Q_OBJECT
   Q_PROPERTY(bool hasAdditionalTracks READ hasAdditionalTracks NOTIFY artistContentChanged)
   Q_PROPERTY(bool hasPopularTracks READ hasPopularTracks NOTIFY artistContentChanged)
+  Q_PROPERTY(bool trackExpansionFailed READ trackExpansionFailed NOTIFY artistContentChanged)
 
 public:
   enum Roles {
@@ -30,6 +31,7 @@ public:
   QHash<int, QByteArray> roleNames() const override;
   bool hasAdditionalTracks() const { return m_artist.tracks.size() > m_artist.popularTrackCount; }
   bool hasPopularTracks() const { return m_artist.popularTrackCount > 0; }
+  bool trackExpansionFailed() const { return m_artist.trackExpansionFailed; }
   void setArtist(const ArtistDetails &artist);
   void clear();
   QString id() const;

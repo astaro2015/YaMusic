@@ -1,1 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0" stop-color="#9c78ff"/><stop offset="0.52" stop-color="#7044f5"/><stop offset="1" stop-color="#3938dc"/></linearGradient></defs><rect x="64" y="64" width="896" height="896" rx="224" fill="url(#g)"/><g stroke="#fff" stroke-width="62" stroke-linecap="round"><path d="M326 405v214 M512 303v418 M698 383v258"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#263d72"/>
+      <stop offset="1" stop-color="#111829"/>
+    </linearGradient>
+    <linearGradient id="note" x1="0" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset="0.6" stop-color="#b8f1ff"/>
+      <stop offset="1" stop-color="#5caaff"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="224" fill="url(#tile)"/>
+  <rect x="76" y="76" width="872" height="872" rx="212" fill="none" stroke="#90c9ff" stroke-opacity="0.18" stroke-width="4"/>
+  <g fill="#071125" opacity="0.4" transform="translate(0 18)">
+    <path d="M404 352 L744 272 L744 352 L404 432 Z"/>
+    <rect x="404" y="379" width="56" height="307" rx="25"/>
+    <rect x="688" y="317" width="56" height="303" rx="25"/>
+    <ellipse cx="371" cy="686" rx="90" ry="64" transform="rotate(-16 371 686)"/>
+    <ellipse cx="655" cy="620" rx="90" ry="64" transform="rotate(-16 655 620)"/>
+  </g>
+  <g fill="url(#note)">
+    <path d="M404 352 L744 272 L744 352 L404 432 Z"/>
+    <rect x="404" y="379" width="56" height="307" rx="25"/>
+    <rect x="688" y="317" width="56" height="303" rx="25"/>
+    <ellipse cx="371" cy="686" rx="90" ry="64" transform="rotate(-16 371 686)"/>
+    <ellipse cx="655" cy="620" rx="90" ry="64" transform="rotate(-16 655 620)"/>
+  </g>
+  <text x="512" y="700" text-anchor="middle" font-family="Segoe UI, sans-serif" font-weight="700" font-size="480" fill="#ffd58a" opacity="0.48">Я</text>
+</svg>

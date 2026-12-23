@@ -3,9 +3,21 @@
 #include <QRegularExpression>
 #include <QString>
 #include <QStringDecoder>
+#include <QUrl>
 
 namespace AiTopPage {
 inline constexpr qsizetype maxBytes=2*1024*1024;
+enum class Redirect { Artist, Home, Rejected };
+inline Redirect redirectTarget(const QUrl &url, const QString &id) {
+    if (url.scheme() != QStringLiteral("https") ||
+        url.host() != QStringLiteral("iimuzyka.top") || url.port(443) != 443 ||
+        !url.userInfo().isEmpty() || url.hasQuery() || url.hasFragment())
+        return Redirect::Rejected;
+    if (url.path() == QStringLiteral("/") || url.path().isEmpty()) return Redirect::Home;
+    if (url.path() == QLatin1Char('/') + id || url.path() == QLatin1Char('/') + id + QLatin1Char('/'))
+        return Redirect::Artist;
+    return Redirect::Rejected;
+}
 // A positive result is a third-party artist-page match, not a track AI verdict.
 // This deliberately rejects markup changes, mismatched names and ambiguous pages.
 enum class Result { Matched, InvalidInput, InvalidUtf8, MissingTitle, MissingHeading, Ambiguous, UnsupportedMarkup, NameMismatch, TitleMismatch };

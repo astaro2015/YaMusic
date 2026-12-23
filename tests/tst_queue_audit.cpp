@@ -4,6 +4,54 @@ static Track track(const QString &id, const QString &title = {}) { Track t; t.id
 class QueueAudit : public QObject {
  Q_OBJECT
 private slots:
+ void sessionPreservesShuffleDuplicatesAndMetadata() {
+  QueueService original;
+  Track local = track("local:test", "Local CUE");
+  local.localPath = "F:/Music/disc.flac";
+  local.localCuePath = "F:/Music/disc.cue";
+  local.cueStartFrame = 750; local.cueEndFrame = 1500; local.durationMs = 10000;
+  local.normalization = Playback::r128Info(-8, -0.5);
+  local.artists.append({"10", "Исполнитель", "cover"});
+  local.albums.append({"20", "Альбом", "album-cover", 2026, "album"});
+  QVERIFY(original.replaceTracks({track("dup","first"), local, track("dup","second")}, 2, "Playlist", "playlist"));
+  original.setShuffleEnabled(true);
+  original.setRepeatMode(QueueService::RepeatAll);
+  QueueService restored;
+  const auto saved = original.sessionState();
+  QVERIFY(restored.restoreSessionState(saved));
+  QCOMPARE(restored.sessionState(), saved);
+  QCOMPARE(restored.currentTrack().title, QString("second"));
+  restored.setShuffleEnabled(false);
+  QCOMPARE(restored.trackAt(0).title, QString("first"));
+  QCOMPARE(restored.currentIndex(), 2);
+  const auto result = restored.trackAt(1);
+  QCOMPARE(result.localPath, local.localPath);
+  QCOMPARE(result.localCuePath, local.localCuePath);
+  QCOMPARE(result.cueStartFrame, 750);
+  QCOMPARE(result.cueEndFrame, 1500);
+  QCOMPARE(result.normalization.gain, local.normalization.gain);
+  QCOMPARE(result.artists.first().name, local.artists.first().name);
+  QCOMPARE(result.albums.first().title, local.albums.first().title);
+ }
+ void sessionRejectsCorruptionAtomically() {
+  QueueService queue;
+  QVERIFY(queue.replaceTracks({track("one"),track("two")}, 1, "Saved", "playlist"));
+  const auto saved = queue.sessionState();
+  auto bad = saved;
+  bad.insert("order", QJsonArray{0,0});
+  QVERIFY(!queue.restoreSessionState(bad));
+  QCOMPARE(queue.sessionState(), saved);
+  bad = saved; bad.insert("index", 99);
+  QVERIFY(!queue.restoreSessionState(bad));
+  QCOMPARE(queue.sessionState(), saved);
+  bad = saved; bad.insert("tracks", QJsonArray{QJsonObject{},QJsonObject{}});
+  QVERIFY(!queue.restoreSessionState(bad));
+  QCOMPARE(queue.sessionState(), saved);
+  QueueService empty;
+  QVERIFY(queue.restoreSessionState(empty.sessionState()));
+  QCOMPARE(queue.count(), 0);
+  QCOMPARE(queue.currentIndex(), -1);
+ }
  void shuffleAndAppend() {
   QueueService q; q.setShuffleEnabled(true);
   QList<Track> input{track("one"),track(""),track("same","first"),track("same","selected"),track("last")};

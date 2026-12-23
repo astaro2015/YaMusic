@@ -213,6 +213,10 @@ PlaybackController::PlaybackController(
       this,
       [this]() {
         if (m_policyStopped) return;
+        if (m_startPosition >= 0) {
+          const auto position = std::exchange(m_startPosition, qint64(-1));
+          m_playerService->seek(position);
+        }
         setState(Playing);
         if (!m_currentTrack.isLocal() && currentQuality() == "lossless") LosslessDiagnostics::append(QStringLiteral("PLAYBACK_STARTED codec=%1 id=%2").arg(LosslessDiagnostics::field(m_currentCodec), LosslessDiagnostics::field(m_currentTrack.id)));
         releaseStaleProxies();
@@ -470,6 +474,7 @@ bool PlaybackController::playAllowedFrom(int start, int direction, bool wrap, bo
 }
 
 void PlaybackController::refreshTrackPolicy() {
+  if (m_restoredPosition >= 0) return;
   resetCrossfadeStream();
   updatePreloadWindow();
   const bool active = m_state == Playing || m_state == Loading || m_state == Paused;
@@ -496,7 +501,26 @@ void PlaybackController::refreshTrackPolicy() {
   }
 }
 
-void PlaybackController::playTrack(const Track &track) {
+void PlaybackController::restoreTrack(const Track &track, qint64 position) {
+  if (track.id.isEmpty()) return;
+  m_currentTrack = track;
+  m_restoredPosition = qBound(qint64(0), position,
+      track.durationMs > 0 ? qint64(track.durationMs - 1) : qint64(86400000));
+  m_playerService->setTrackDuration(track.durationMs);
+  emit currentTrackChanged();
+  setState(Paused);
+}
+
+bool PlaybackController::seekRestored(qint64 position) {
+  if (m_restoredPosition < 0) return false;
+  m_restoredPosition = qBound(qint64(0), position,
+      m_currentTrack.durationMs > 0 ? qint64(m_currentTrack.durationMs - 1) : qint64(86400000));
+  return true;
+}
+
+void PlaybackController::playTrack(const Track &track, qint64 startPosition) {
+  m_restoredPosition = -1;
+  m_startPosition = -1;
   m_reloadQualityOnResume = false;
   if (track.id.isEmpty()) {
     setState(Error);
@@ -560,6 +584,9 @@ void PlaybackController::playTrack(const Track &track) {
   m_fadingTrack = {};
 
   m_currentTrack = track;
+  if (startPosition >= 0)
+    m_startPosition = qBound(qint64(0), startPosition,
+        track.durationMs > 0 ? qint64(track.durationMs - 1) : qint64(86400000));
   m_playerService->setNextNormalization(track.id, track.normalization);
   m_audioInfo = {};
   m_audioBytes = -1;
@@ -767,6 +794,15 @@ void PlaybackController::pause() {
 
 void PlaybackController::resume() {
   if (m_state == Loading) return;
+  if (m_restoredPosition >= 0) {
+    if (!m_currentTrack.isLocal() && !policyReady()) {
+      emit playbackError(QStringLiteral("AI-фильтр: база ещё не загружена. Обновите базу и нажмите Play."));
+      return;
+    }
+    const Track track = m_currentTrack;
+    playTrack(track, m_restoredPosition);
+    return;
+  }
   if (m_currentTrack.id.isEmpty()) { playQueue(); return; }
   if ((!m_currentTrack.isLocal() && !policyReady()) || m_policyStopped ||
       (!m_currentTrack.id.isEmpty() && !trackAllowed(m_currentTrack))) {
@@ -784,6 +820,8 @@ void PlaybackController::resume() {
 }
 
 void PlaybackController::stop() {
+  m_restoredPosition = -1;
+  m_startPosition = -1;
   emit playbackIntentCancelled();
   maybeReportPlayback();
   abortStreamProxy();

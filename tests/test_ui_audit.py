@@ -260,7 +260,7 @@ class UiAudit(unittest.TestCase):
 
     def test_expanded_catalog_preserves_preview_and_bounds_requests(self):
         service=read("src/Yandex/Catalog/ArtistService.cpp")
-        self.assertIn('loadExpandedTracks(artistId, std::move(artist), 0, loadAdditionalData);',service)
+        self.assertIn('loadExpandedTracks(artistId, ArtistDetails{}, 0, generation,',service)
         self.assertNotIn('if (artist.tracks.isEmpty())',service)
         self.assertIn('artist.popularTrackCount = int(artist.tracks.size())',service)
         self.assertIn('trackLimit = 100',service)
@@ -269,6 +269,24 @@ class UiAudit(unittest.TestCase):
         self.assertIn('seen.contains(track.id)',service)
         self.assertIn('done(artist);',service)
         self.assertIn('Популярные и другие треки',read("qml/Pages/ArtistPage.qml"))
+    def test_artist_primary_tracks_do_not_wait_for_extras_or_navigate(self):
+        service=read("src/Yandex/Catalog/ArtistService.cpp")
+        self.assertIn('!*briefReady', service)
+        self.assertIn('!*tracksReady', service)
+        self.assertIn('emit artistReceived(*brief);', service)
+        self.assertIn('emit artistExtrasReceived(*brief);', service)
+        self.assertLess(service.index('loadExpandedTracks(artistId, ArtistDetails{}'),service.index('const auto infoPath'))
+        controller=read("src/Core/ArtistController.cpp")
+        extras=controller.split('&ArtistService::artistExtrasReceived, this,',1)[1].split('&ArtistService::artistLoadFailed',1)[0]
+        self.assertNotIn('setArtist(',extras)
+        self.assertIn('artist.requestedId != m_requestedArtistId',extras)
+        self.assertIn('m_loading && artistId == m_requestedArtistId',controller)
+        app=read("src/Core/AppController.cpp")
+        branch=app.split('} else if (sourceType == "artist") {',1)[1].split('} else if (sourceType == "album") {',1)[0]
+        self.assertNotIn('loadArtist(',branch)
+        self.assertIn('return;',branch)
+        self.assertIn('m_artistController->handleArtistRadioExhausted();',app)
+        self.assertIn('неполный список',read('qml/Pages/ArtistPage.qml'))
     def test_artist_albums_order_and_early_reply(self):
         controller=read("src/Core/ArtistController.cpp")
         self.assertIn('if (artistId == m_requestedArtistId)',controller)
