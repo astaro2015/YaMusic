@@ -50,8 +50,8 @@ Window {
             root.meterValues = typeof root.controller.miniMeterLevels === "function" ? root.controller.miniMeterLevels() : []
         }
     }
-    readonly property int designWidth: meterMode ? 800 : 400
-    readonly property int designHeight: meterMode ? 440 : 134
+    readonly property int designWidth: meterMode ? 800 : 500
+    readonly property int designHeight: meterMode ? 440 : 164
     property rect workArea: Qt.rect(0, 0, 0, 0)
     readonly property real fitScale: workArea.width > 0 && workArea.height > 0
         ? Math.min(1, workArea.width / designWidth, workArea.height / designHeight) : 1
@@ -213,103 +213,176 @@ Window {
             onCanceled: dragOffset = null
         }
 
-        // Диск-обложка: круглый артворк, как на карточке артиста. Используем
-        // провайдер "yandex/circle", который сам вырезает круг из обложки
-        // (тот же приём, что на странице/карточке артиста). Круглое
-        // изображение вращаем вокруг центра — ноль спрашиваний про клип,
-        // углов квадрата и шейдеров.
-        Rectangle {
-            id: discSlot
-            objectName: "miniDiscSlot"
+        // Кадр обрезает только края диска, оставляя этикетку целиком.
+        Item {
+            id: vinylViewport
+            objectName: "miniVinylViewport"
             visible: !root.meterMode
-
             anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
             anchors.leftMargin: 16
-
-            width: 84
-            height: 84
-            radius: width / 2
+            width: vinylDisc.width
+            height: progressTrack.y - 6
             clip: true
 
-            // Тёмная подложка-винил под круглым артворком.
             Rectangle {
-                anchors.fill: parent
+                id: vinylDisc
+                objectName: "miniDiscSlot"
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: 4
+                width: 184
+                height: width
                 radius: width / 2
-                color: "#161616"
-            }
-
-            Image {
-                id: cover
-
-                anchors.fill: parent
-
-                source: root.hasTrack && root.controller.currentTrackCoverUri
-                    ? "image://yandex/circle/" + root.controller.currentTrackCoverUri
-                    : ""
-
-                fillMode: Image.PreserveAspectCrop
-                asynchronous: true
-                cache: true
-                smooth: true
-
-                transform: Rotation {
-                    origin.x: cover.width / 2
-                    origin.y: cover.height / 2
-                    angle: spinHolder.angle
+                border.width: 1
+                border.color: "#383a3f"
+                antialiasing: true
+                gradient: Gradient {
+                    GradientStop { position: 0; color: "#25272b" }
+                    GradientStop { position: 0.45; color: "#101113" }
+                    GradientStop { position: 0.75; color: "#191b1e" }
+                    GradientStop { position: 1; color: "#0c0d0f" }
                 }
+                Item {
+                    id: vinylGrooves
+                    objectName: "miniVinylGrooves"
+                    anchors.fill: parent
+                    readonly property real phase: spinHolder.angle * Math.PI / 180
+                    readonly property bool animating: root.hasTrack && root.playing && !root.meterMode && root.visible
+                    readonly property int count: 24
+                    readonly property real innerRadius: cover.width / 2 + 4
+                    readonly property real grooveStep: (width / 2 - 3 - innerRadius) / count
 
-                // Пока артворк не загрузился — плэйсхолдер круга.
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: parent.width
-                    height: parent.height
-                    radius: width / 2
-                    visible: cover.status !== Image.Ready
-                    color: root.miniSurface
+                    function traceGrooves(ctx, center, offset, start, end) {
+                        const xFactor = Math.cos(start), yFactor = Math.sin(start)
+                        ctx.beginPath()
+                        for (let i = 0; i < count; ++i) {
+                            const radius = innerRadius + grooveStep * (i + 0.5) + offset
+                            ctx.moveTo(center + radius * xFactor, center + radius * yFactor)
+                            ctx.arc(center, center, radius, start, end)
+                        }
+                    }
 
-                    Icon {
-                        anchors.centerIn: parent
-                        glyph: "note"
-                        color: root.miniSecondary
-                        size: 24
-                        strokeWidth: 1.7
+                    Canvas {
+                        anchors.fill: parent
+                        antialiasing: true
+                        onPaint: {
+                            const ctx = getContext("2d")
+                            const center = width / 2
+                            ctx.reset()
+                            vinylGrooves.traceGrooves(ctx, center, 0, 0, 2 * Math.PI)
+                            ctx.lineWidth = 1
+                            ctx.strokeStyle = "#050608"
+                            ctx.stroke()
+                            vinylGrooves.traceGrooves(ctx, center, 0.65, 0, 2 * Math.PI)
+                            ctx.lineWidth = 0.55
+                            ctx.strokeStyle = "rgba(110,119,132,0.43)"
+                            ctx.stroke()
+                        }
+                    }
+
+                    // Текстура бликов рисуется один раз, при вращении меняется только её положение и яркость.
+                    Canvas {
+                        anchors.fill: parent
+                        antialiasing: true
+                        rotation: 4 * Math.sin(vinylGrooves.phase)
+                        opacity: 0.72 + 0.20 * Math.sin(2 * vinylGrooves.phase)
+                        onPaint: {
+                            const ctx = getContext("2d")
+                            const center = width / 2
+                            ctx.reset()
+                            for (let side = 0; side < 2; ++side) {
+                                const angle = -Math.PI / 4 + side * Math.PI
+                                const dx = Math.cos(angle) * center
+                                const dy = Math.sin(angle) * center
+                                const shine = ctx.createLinearGradient(center + dx - dy * 0.34, center + dy + dx * 0.34,
+                                                                       center + dx + dy * 0.34, center + dy - dx * 0.34)
+                                shine.addColorStop(0, "transparent")
+                                shine.addColorStop(0.5, side === 0 ? "#a2b3c9" : "#6e7d93")
+                                shine.addColorStop(1, "transparent")
+                                ctx.strokeStyle = shine
+                                ctx.lineWidth = 0.9
+                                vinylGrooves.traceGrooves(ctx, center, 0.65, angle - 0.45, angle + 0.45)
+                                ctx.stroke()
+                            }
+                        }
                     }
                 }
-            }
 
-            // Плавное вращение угла картинки.
-            QtObject {
-                id: spinHolder
-                property real angle: 0
-            }
+                Image {
+                    id: cover
+                    objectName: "miniVinylLabel"
 
-            SequentialAnimation {
-                id: spinAnim
-                loops: Animation.Infinite
-                running: root.hasTrack && root.playing && !root.meterMode && root.visible
+                    anchors.centerIn: parent
+                    width: 84
+                    height: width
 
-                NumberAnimation {
-                    target: spinHolder
-                    property: "angle"
-                    from: 0
-                    to: 360
-                    duration: 6000
-                    easing.type: Easing.Linear
+                    source: root.hasTrack && root.controller.currentTrackCoverUri
+                        ? "image://yandex/circle/" + root.controller.currentTrackCoverUri
+                        : ""
+
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    cache: true
+                    smooth: true
+
+                    transform: Rotation {
+                        origin.x: cover.width / 2
+                        origin.y: cover.height / 2
+                        angle: spinHolder.angle
+                    }
+
+                    // Пока артворк не загрузился — плэйсхолдер круга.
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: parent.width
+                        height: parent.height
+                        radius: width / 2
+                        visible: cover.status !== Image.Ready
+                        color: root.miniSurface
+
+                        Icon {
+                            anchors.centerIn: parent
+                            glyph: "note"
+                            color: root.miniSecondary
+                            size: 24
+                            strokeWidth: 1.7
+                        }
+                    }
                 }
-            }
 
-            // Центр (отверстие) пластинки.
-            Rectangle {
-                id: discHole
+                // Плавное вращение угла картинки.
+                QtObject {
+                    id: spinHolder
+                    property real angle: 0
+                }
 
-                anchors.centerIn: parent
-                width: 10
-                height: 10
-                radius: 5
-                color: "#0a0a0a"
-                border.width: 1
-                border.color: Qt.rgba(1, 1, 1, 0.3)
+                SequentialAnimation {
+                    id: spinAnim
+                    loops: Animation.Infinite
+                    running: vinylGrooves.animating
+
+                    NumberAnimation {
+                        target: spinHolder
+                        property: "angle"
+                        from: 0
+                        to: 360
+                        duration: 6000
+                        easing.type: Easing.Linear
+                    }
+                }
+
+                // Центр (отверстие) пластинки.
+                Rectangle {
+                    id: discHole
+
+                    anchors.centerIn: parent
+                    width: 10
+                    height: 10
+                    radius: width / 2
+                    color: "#0a0a0a"
+                    border.width: 1
+                    border.color: Qt.rgba(1, 1, 1, 0.3)
+                }
+
             }
 
             MouseArea {
@@ -419,7 +492,7 @@ Window {
             objectName: "miniInfoColumn"
             // Fixed slots are independent of text metrics, badge visibility and theme.
             // All coordinates are in the unscaled card's design space.
-            x: root.meterMode ? 16 : discSlot.x + discSlot.width + 14
+            x: root.meterMode ? 16 : vinylViewport.x + vinylViewport.width + 14
             width: Math.max(0, (root.meterMode ? transportControls.x - 12 : parent.width - 36) - x)
             height: root.meterMode ? 64 : 56
             y: root.meterMode ? progressTrack.y - 8 - height : transportControls.y - 4 - height
@@ -535,7 +608,8 @@ Window {
             objectName: "miniTransportControls"
             // Stable parent and explicit hit rectangles, independent of positioner polish.
             x: root.meterMode ? (parent.width - width) / 2 : infoColumn.x
-            y: progressTrack.y - (root.meterMode ? 10 : 5) - height
+            y: root.meterMode ? progressTrack.y - 10 - height
+                : (parent.height + infoColumn.height + 4 - height) / 2
             width: 196
             height: 36
 

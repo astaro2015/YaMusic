@@ -19,12 +19,8 @@ UpdateController::UpdateController(QObject *parent)
   m_autoCheckEnabled = settings.value("updates/autoCheckOwnReleases", true).toBool();
   m_skippedVersion = settings.value(kSkippedVersionKey).toString().trimmed();
   m_autoCheckTimer.setInterval(6 * 60 * 60 * 1000);
-  connect(&m_autoCheckTimer, &QTimer::timeout, this, [this] {
-    if (!m_autoCheckEnabled || checking()) return;
-    m_manualCheck = false;
-    m_checker->check();
-  });
-  m_autoCheckTimer.start();
+  connect(&m_autoCheckTimer, &QTimer::timeout, this, &UpdateController::checkAutomatically);
+  if (m_autoCheckEnabled) m_autoCheckTimer.start();
 
   connect(m_checker, &Update::UpdateChecker::checkingChanged, this,
           &UpdateController::stateChanged);
@@ -111,15 +107,23 @@ void UpdateController::setAutoCheckEnabled(bool enabled) {
   m_autoCheckEnabled = enabled;
   QSettings().setValue("updates/autoCheckOwnReleases", enabled);
   emit autoCheckEnabledChanged();
-  if (enabled) checkOnStartup();
+  if (enabled) {
+    m_autoCheckTimer.start();
+    checkOnStartup();
+  } else {
+    m_autoCheckTimer.stop();
+  }
 }
 
 void UpdateController::checkOnStartup() {
-  QTimer::singleShot(3000, this, [this] {
-    if (!m_autoCheckEnabled || checking()) return;
-    m_manualCheck = false;
-    m_checker->check();
-  });
+  if (m_autoCheckEnabled)
+    QTimer::singleShot(3000, this, &UpdateController::checkAutomatically);
+}
+
+void UpdateController::checkAutomatically() {
+  if (!m_autoCheckEnabled || checking()) return;
+  m_manualCheck = false;
+  m_checker->check();
 }
 
 void UpdateController::checkForUpdates() {

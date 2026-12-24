@@ -15,11 +15,11 @@ class PlayerSurfaceTests(unittest.TestCase):
         self.assertNotIn('AppTheme.macchiato', text)
         # Vinyl-style spinning art is intentional; preserve it.
         for token in ['image://yandex/circle/', 'id: spinAnim', 'loops: Animation.Infinite',
-                      'running: root.hasTrack && root.playing', 'id: discHole', 'radius: width / 2']:
+                      'running: vinylGrooves.animating', 'id: discHole', 'radius: width / 2']:
             self.assertIn(token, text)
     def test_mini_meter_theme_and_read_only_contract(self):
         text = read('qml/Components/MiniPlayer.qml')
-        for token in ['designWidth: meterMode ? 800 : 400', 'designHeight: meterMode ? 440 : 134', 'visible && meterMode && playing', 'objectName: "miniTransportControls"', 'miniMeterLevels()', 'root.meterValues.length === 2']:
+        for token in ['designWidth: meterMode ? 800 : 500', 'designHeight: meterMode ? 440 : 164', 'visible && meterMode && playing', 'objectName: "miniTransportControls"', 'miniMeterLevels()', 'root.meterValues.length === 2']:
             self.assertIn(token, text)
         self.assertEqual(text.count('AnalogLevelMeter {'), 2)
         theme = read('src/Core/ThemeController.cpp')
@@ -198,7 +198,8 @@ class PlayerSurfaceTests(unittest.TestCase):
         mini = read('qml/Components/MiniPlayer.qml')
         transport = mini.split('id: transportControls', 1)[1].split('// Прогресс-бар', 1)[0]
         self.assertNotIn('parent: root.meterMode', mini)
-        self.assertIn('y: progressTrack.y - (root.meterMode ? 10 : 5) - height', transport)
+        self.assertIn('y: root.meterMode ? progressTrack.y - 10 - height', transport)
+        self.assertIn('(parent.height + infoColumn.height + 4 - height) / 2', transport)
         self.assertIn('width: 196', transport)
         self.assertIn('height: 36', transport)
         self.assertNotIn('implicitWidth', transport)

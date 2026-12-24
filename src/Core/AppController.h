@@ -564,6 +564,7 @@ private:
   int officialAiMark(const QString &id) const;
   void notifyAiSourcesChanged();
   void scheduleAiCredits();
+  void resetAiCreditsRequest();
   void scheduleAiTop();
   void scheduleAiTopPrefetch();
   // Автодизлайк/пропуск для текущего трека (если включены).

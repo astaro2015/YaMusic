@@ -116,6 +116,7 @@ void AppController::setShuffle(bool enabled) {
 }
 
 void AppController::seek(qint64 position) {
+  m_sessionSaveTimer.start();
   if (m_playbackController->seekRestored(position)) {
     emit positionChanged();
     return;

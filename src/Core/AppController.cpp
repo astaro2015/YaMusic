@@ -221,22 +221,15 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
     if (policyChanged && m_skipAiTracks) refreshAiPolicy();
   });
   connect(m_auth, &YandexAuth::authenticationChanged, this, [this]() {
-    ++m_aiCreditsEpoch;
-    m_aiCreditsBusy = false;
-    m_trackService->cancelAiCredits();
+    resetAiCreditsRequest();
     m_aiCreditsMarks.clear();
-    m_aiCreditsStatus.clear();
     ++m_aiRevision;
     TrackListModelBase::refreshTrackFilters();
     emit aiChanged();
     m_accountUid.clear();
     m_aiDislikesPending.clear();
     m_aiDislikesConfirmed.clear();
-    m_aiYandexProbeBusy = false;
-    m_trackService->cancelAiLabelProbe();
-    m_aiYandexProbeStatus = QStringLiteral("Карточка ещё не проверена");
-    m_aiYandexProbeDetails.clear();
-    emit aiStatusChanged();
+    clearAiProbeResult();
     scheduleAiCredits();
   });
   connect(m_likesService, &LikesService::dislikeRequestFinished, this,
@@ -350,11 +343,15 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
   connect(m_queueService, &QueueService::repeatModeChanged, this, changed);
   connect(m_queueService, &QueueService::shuffleChanged, this, changed);
   connect(m_playbackController, &PlaybackController::currentTrackChanged, this, changed);
-  connect(m_playbackController, &PlaybackController::stateChanged, this, changed);
   m_sessionCheckpoint.setInterval(10000);
   connect(&m_sessionCheckpoint, &QTimer::timeout, this, &AppController::savePlaybackSession);
-  m_sessionCheckpoint.start();
-  connect(qApp, &QCoreApplication::aboutToQuit, this, &AppController::savePlaybackSession);
+  connect(m_playbackController, &PlaybackController::stateChanged, this, [this, changed] {
+    if (m_playbackController->state() == PlaybackController::Playing)
+      m_sessionCheckpoint.start();
+    else
+      m_sessionCheckpoint.stop();
+    changed();
+  });
   // Startup account request is owned by AuthController, after UI initialization.
 }
 
@@ -399,10 +396,8 @@ AppController::~AppController() {
   savePlaybackSession();
   setMiniMeterWindow(nullptr, false);
   // Cancel catalogue callbacks before audio shutdown can emit track changes.
-  ++m_aiCreditsEpoch;
   m_aiYandexEnabled = false;
-  m_aiCreditsBusy = false;
-  m_trackService->cancelAiCredits();
+  resetAiCreditsRequest();
   // QMediaPlayer must release QIODevice sources while both objects are alive.
   m_playbackController->shutdown();
 }
@@ -646,18 +641,11 @@ void AppController::connectStations() {
 void AppController::connectPlayback() {
   connect(m_playbackController, &PlaybackController::currentTrackChanged, this,
           [this]() {
-            ++m_aiCreditsEpoch;
-            m_aiCreditsBusy = false;
-            m_trackService->cancelAiCredits();
-            m_aiCreditsStatus.clear();
+            resetAiCreditsRequest();
             scheduleAiCredits();
             scheduleAiTop();
             m_trackService->cancelSimilarTracks();
-            m_aiYandexProbeBusy = false;
-            m_trackService->cancelAiLabelProbe();
-            m_aiYandexProbeStatus = QStringLiteral("Карточка ещё не проверена");
-            m_aiYandexProbeDetails.clear();
-            emit aiStatusChanged();
+            clearAiProbeResult();
             m_similarTracksModel->setSimilarTracks({});
             m_statsPosition = 0;
             m_statsCounted = false;
@@ -1008,11 +996,8 @@ void AppController::setAiYandexEnabled(bool enabled) {
   if (m_aiYandexEnabled == enabled) return;
   m_aiYandexEnabled = enabled;
   QSettings().setValue(QStringLiteral("content/aiYandexEnabled"), enabled);
-  ++m_aiCreditsEpoch;
-  m_aiCreditsBusy = false;
-  m_trackService->cancelAiCredits();
+  resetAiCreditsRequest();
   m_aiCreditsMarks.clear();
-  m_aiCreditsStatus.clear();
   notifyAiSourcesChanged();
   if (enabled) scheduleAiCredits();
 }
@@ -1035,6 +1020,13 @@ void AppController::setAiYandexBlockMask(int mask) {
   QSettings().setValue(QStringLiteral("content/aiYandexBlockMask"), mask);
   notifyAiSourcesChanged();
 }
+void AppController::resetAiCreditsRequest() {
+  ++m_aiCreditsEpoch;
+  m_aiCreditsBusy = false;
+  m_trackService->cancelAiCredits();
+  m_aiCreditsStatus.clear();
+}
+
 void AppController::scheduleAiCredits() {
   const auto epoch = m_aiCreditsEpoch;
   QTimer::singleShot(0, this, [this, epoch]() {
@@ -1063,10 +1055,8 @@ bool AppController::currentTrackIsAi() const {
 }
 
 void AppController::clearAiProbeResult() {
-  if (m_aiYandexProbeBusy) {
-    m_aiYandexProbeBusy = false;
-    m_trackService->cancelAiLabelProbe();
-  }
+  m_aiYandexProbeBusy = false;
+  m_trackService->cancelAiLabelProbe();
   m_aiYandexProbeStatus = QStringLiteral("Карточка ещё не проверена");
   m_aiYandexProbeDetails.clear();
   emit aiStatusChanged();

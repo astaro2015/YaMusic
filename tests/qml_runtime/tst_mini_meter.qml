@@ -51,6 +51,35 @@ Item {
             fake.mixEstimate = false
             fake.aiTopMatched = true; fake.aiFlag = false; fake.playbackSettingsController.bitPerfectCandidate = true
         }
+        function test_vinyl_crops_disc_and_keeps_original_label_size() {
+            for (const theme of [0,1,2]) {
+                fake.themeController.miniTheme = theme
+                mini.showPlayer()
+                const disc = findChild(mini.contentItem,"miniDiscSlot")
+                const label = findChild(mini.contentItem,"miniVinylLabel")
+                compare(label.width,84)
+                compare(label.height,84)
+                compare(disc.width,184)
+                compare(label.x,(disc.width-label.width)/2)
+                verify(disc.parent.clip)
+                verify(disc.y < 0 && disc.y + disc.height > disc.parent.height)
+                const labelOrigin = label.mapToItem(disc.parent,0,0)
+                verify(labelOrigin.y >= 0 && labelOrigin.y + label.height <= disc.parent.height)
+                const grooves = findChild(mini.contentItem,"miniVinylGrooves")
+                verify(!!grooves)
+                compare(grooves.width,disc.width)
+                fake.playing = false
+                compare(grooves.animating,false)
+                fake.playing = true
+                compare(grooves.animating,true)
+                const initialPhase = grooves.phase
+                tryVerify(function() { return grooves.phase !== initialPhase })
+                fake.playing = false
+                const frozenPhase = grooves.phase
+                wait(100)
+                compare(grooves.phase,frozenPhase)
+            }
+        }
         function geometryProblem() {
             const card = findChild(mini.contentItem,"miniCard")
             const info = findChild(mini.contentItem,"miniInfoColumn")
@@ -65,7 +94,7 @@ Item {
             const title = findChild(mini.contentItem,"miniTitleSlot")
             const artist = findChild(mini.contentItem,"miniArtistSlot")
             const badges = findChild(mini.contentItem,"miniBadgeSlot")
-            const disc = findChild(mini.contentItem,"miniDiscSlot")
+            const disc = findChild(mini.contentItem,"miniVinylViewport")
             const aiBadge = findChild(mini.contentItem,"miniAiBadge")
             const topBadge = findChild(mini.contentItem,"miniTopBadge")
             const bpBadge = findChild(mini.contentItem,"bitPerfectBadge")
@@ -242,7 +271,7 @@ Item {
         }
         function test_independent_theme_and_geometry() {
             mini.showPlayer()
-            tryCompare(mini,"width",400)
+            tryCompare(mini,"width",500)
             verify(!fake.meterEnabled)
             fake.themeController.miniTheme=3
             tryCompare(mini,"width",800); tryCompare(mini,"height",440)
@@ -269,7 +298,7 @@ Item {
             verify(mini.y>=10 && mini.y+mini.height<=310)
             fake.area=Qt.rect(0,0,1200,800); mini.updateWorkArea()
             fake.themeController.miniTheme=4;tryCompare(mini,"width",800)
-            fake.themeController.miniTheme=2;tryCompare(mini,"width",400)
+            fake.themeController.miniTheme=2;tryCompare(mini,"width",500)
             tryCompare(fake,"meterEnabled",false)
             compare(controls.parent,findChild(mini.contentItem,"miniCard"))
             verifyGeometry("Independent theme, theme="+fake.themeController.miniTheme)

@@ -78,6 +78,7 @@ signals:
   void autoCheckEnabledChanged();
 
 private:
+  void checkAutomatically();
   void handleUpdateAvailable(const Update::ReleaseInfo &release);
   void handleUpToDate();
   void handleCheckFailed(const QString &message);

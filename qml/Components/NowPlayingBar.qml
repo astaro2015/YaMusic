@@ -171,6 +171,31 @@ Rectangle {
         }
     }
 
+    Popup {
+        id: coverHoldZoom
+        objectName: "coverHoldZoom"
+        parent: Overlay.overlay
+        visible: coverHoldArea.pressed && root.visible && root.hasTrack
+        modal: false
+        focus: false
+        closePolicy: Popup.NoAutoClose
+        padding: 0
+        margins: 0
+        width: cover.width * 2
+        height: cover.height * 2
+        x: parent ? Math.max(0, Math.min(parent.width - width,
+            cover.mapToItem(parent, 0, 0).x)) : 0
+        y: parent ? Math.max(0, Math.min(parent.height - height,
+            cover.mapToItem(parent, 0, cover.height).y - height)) : 0
+        background: Rectangle { color: AppTheme.panelSecondary }
+        contentItem: Image {
+            source: cover.source
+            fillMode: Image.PreserveAspectCrop
+            cache: true
+            asynchronous: true
+        }
+    }
+
     RowLayout {
         id: bottomControls
         objectName: "bottomControls"
@@ -203,6 +228,7 @@ Rectangle {
 
             Image {
                 id: cover
+                objectName: "nowPlayingCover"
 
                 Layout.minimumWidth: root.coverSide
                 Layout.preferredWidth: root.coverSide
@@ -229,6 +255,15 @@ Rectangle {
                     border.color: AppTheme.borderSubtle
                     border.width: 1
                     z: -1
+                }
+                MouseArea {
+                    id: coverHoldArea
+                    objectName: "coverHoldArea"
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton
+                    preventStealing: true
+                    enabled: root.hasTrack && cover.status === Image.Ready
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                 }
             }
 
@@ -323,7 +358,7 @@ Rectangle {
                     Badge {
                         objectName: "aiCheckUnconfirmedBadge"
                         visible: root.currentTopUnconfirmed
-                        text: qsTr("AI: не проверено")
+                        text: qsTr("AI: не определено")
                         badgeColor: AppTheme.textMuted
                         ToolTip.visible: topUnconfirmedHover.hovered
                         ToolTip.text: root.hasController ? root.controller.aiTopStatus : ""
