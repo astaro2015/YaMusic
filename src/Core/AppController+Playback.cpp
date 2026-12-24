@@ -72,15 +72,9 @@ void AppController::next() {
 
   // В «Моей волне» пропуск только сообщает ротору о skip: играет
   // следующий трек уже загруженной партии, список не пересобирается.
-  const bool myWaveActive = m_personalController->skipMyWaveTrack();
+  m_personalController->skipMyWaveTrack();
 
   if (!m_playbackController->next()) {
-    // Очередь волны закончилась — добираем следующую партию.
-    if (myWaveActive) {
-      m_personalController->handleMyWavePlaybackFinished();
-      return;
-    }
-
     if (m_playbackController->queueService()->sourceType() == "station" && m_stationsController->isStationActive()) {
       m_stationsController->handleStationPlaylistExhausted();
       return;

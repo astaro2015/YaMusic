@@ -58,8 +58,8 @@ Item {
                 const originalWidth=cover.width, originalHeight=cover.height
                 mousePress(area,area.width/2,area.height/2,Qt.LeftButton)
                 tryCompare(zoom,"visible",true)
-                compare(zoom.width,originalWidth*2)
-                compare(zoom.height,originalHeight*2)
+                compare(zoom.width,originalWidth*3)
+                compare(zoom.height,originalHeight*3)
                 compare(cover.width,originalWidth)
                 mouseMove(area,-20,-20)
                 mouseRelease(area,-20,-20,Qt.LeftButton)

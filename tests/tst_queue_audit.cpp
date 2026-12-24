@@ -4,6 +4,23 @@ static Track track(const QString &id, const QString &title = {}) { Track t; t.id
 class QueueAudit : public QObject {
  Q_OBJECT
 private slots:
+ void restoresWaveSourceFromCurrentAndLegacySessions() {
+  QueueService original;
+  QVERIFY(original.replaceTracks({track("101"),track("102")}, 1, QStringLiteral("Моя волна"), "myWave"));
+  auto saved = original.sessionState();
+  QueueService restored;
+  QVERIFY(restored.restoreSessionState(saved));
+  QCOMPARE(restored.sourceType(), QString("myWave"));
+  QCOMPARE(restored.currentTrack().id, QString("102"));
+  QVERIFY(!restored.hasNext());
+
+  saved.insert("sourceType", "restored");
+  QVERIFY(restored.restoreSessionState(saved));
+  QCOMPARE(restored.sourceType(), QString("myWave"));
+  saved.insert("sourceTitle", "Station");
+  QVERIFY(restored.restoreSessionState(saved));
+  QCOMPARE(restored.sourceType(), QString("restored"));
+ }
  void sessionPreservesShuffleDuplicatesAndMetadata() {
   QueueService original;
   Track local = track("local:test", "Local CUE");

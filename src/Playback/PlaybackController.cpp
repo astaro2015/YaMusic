@@ -834,8 +834,11 @@ void PlaybackController::stop() {
 }
 
 bool PlaybackController::next() {
-  return playAllowedFrom(m_queueService->currentIndex() + 1, 1,
-      m_queueService->repeatMode() == QueueService::RepeatAll, true);
+  if (playAllowedFrom(m_queueService->currentIndex() + 1, 1,
+      m_queueService->repeatMode() == QueueService::RepeatAll, true)) return true;
+  if (m_queueService->sourceType() != QStringLiteral("myWave")) return false;
+  emit playlistExhausted(m_queueService->sourceType(), m_queueService->sourceTitle());
+  return true;
 }
 
 bool PlaybackController::previous() {

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
         YaMusic
-        VERSION 1.0.34
+        VERSION 1.0.35
         LANGUAGES CXX
 )
 message(STATUS "YaMusic source version: ${PROJECT_VERSION}")

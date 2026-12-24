@@ -43,8 +43,10 @@ bool QueueService::restoreSessionState(const QJsonObject &state) {
   m_shuffleEnabled = state.value("shuffle").toBool();
   m_sourceTitle = state.value("sourceTitle").toString().left(8192);
   m_sourceType = state.value("sourceType").toString().left(256);
-  // Radio session tokens expire across launches. Keep the saved batch as a plain queue.
-  if (m_sourceType == "myWave" || m_sourceType == "station" || m_sourceType == "artistRadio")
+  // Older YaMusic versions saved a restored wave as a plain queue with this fixed title.
+  if (m_sourceType == "restored" && m_sourceTitle == QStringLiteral("Моя волна"))
+    m_sourceType = QStringLiteral("myWave");
+  if (m_sourceType == "station" || m_sourceType == "artistRadio")
     m_sourceType = QStringLiteral("restored");
   emit currentChanged();
   emit queueChanged();

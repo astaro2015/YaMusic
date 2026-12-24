@@ -181,8 +181,8 @@ Rectangle {
         closePolicy: Popup.NoAutoClose
         padding: 0
         margins: 0
-        width: cover.width * 2
-        height: cover.height * 2
+        width: cover.width * 3
+        height: cover.height * 3
         x: parent ? Math.max(0, Math.min(parent.width - width,
             cover.mapToItem(parent, 0, 0).x)) : 0
         y: parent ? Math.max(0, Math.min(parent.height - height,

@@ -6,16 +6,21 @@
 
 void PersonalController::connectMyWave() {
   auto *queue = m_playbackController->queueService();
-  connect(m_playbackController, &PlaybackController::playbackIntentCancelled, this, [this]() {
+  const auto cancelPendingBatch = [this] {
     if (!m_loadingMoreMyWave) return;
     m_yandexPersonal->cancelMyWave();
     m_loadingMoreMyWave = false;
     m_waitingForMoreMyWave = false;
     m_replaceMyWaveQueue = false;
     emit loadingMoreMyWaveChanged();
+  };
+  connect(m_playbackController, &PlaybackController::playbackIntentCancelled, this, cancelPendingBatch);
+  connect(m_playbackController, &PlaybackController::currentTrackChanged, this, [this, cancelPendingBatch] {
+    // A selection made while restoring the wave wins over its pending reply.
+    if (!m_myWaveQueueActive) cancelPendingBatch();
   });
   connect(queue, &QueueService::queueChanged, this, [this, queue]() {
-    if (m_myWaveQueueActive && queue->sourceType() != QStringLiteral("myWave"))
+    if ((m_myWaveQueueActive || m_loadingMoreMyWave) && queue->sourceType() != QStringLiteral("myWave"))
       deactivateMyWave();
   });
   connect(m_yandexPersonal, &YandexPersonal::myWaveReceived, this,
@@ -130,18 +135,20 @@ void PersonalController::handleMyWaveReceived(const QList<Track> &tracks, const 
    * станцию — сессия закрыта. Устаревший ответ не должен перезаписывать
    * очередь и подменять чужой источник.
    */
-  if (!m_myWaveQueueActive || m_playbackController->queueService()->sourceType() != QStringLiteral("myWave")) {
+  if (m_playbackController->queueService()->sourceType() != QStringLiteral("myWave")) {
     m_waitingForMoreMyWave = false;
     m_replaceMyWaveQueue = false;
     return;
   }
+
+  const bool fromSavedQueue = !m_myWaveQueueActive;
+  m_myWaveQueueActive = true;
 
   // Пропуск или дизлайк пересчитали последовательность: свежая партия
   // заменяет очередь целиком, чтобы слышно было уже новое.
   if (m_replaceMyWaveQueue) {
     m_replaceMyWaveQueue = false;
     m_waitingForMoreMyWave = false;
-    m_myWaveQueueActive = true;
 
     QueueService *queue = m_playbackController->queueService();
     m_myWaveModel->setTracks(tracks);
@@ -195,6 +202,11 @@ void PersonalController::handleMyWaveReceived(const QList<Track> &tracks, const 
   queue->setSource("Моя волна", "myWave");
 
   if (!queue->hasNext()) {
+    // The first fresh batch may repeat the saved queue. Try its continuation once.
+    if (fromSavedQueue) {
+      loadMoreMyWave();
+      return;
+    }
     emit statusChanged("Моя волна: в новой партии нет новых треков. Повторите переход далее.");
     return;
   }
@@ -291,11 +303,29 @@ void PersonalController::appendMyWaveTracksToQueue(const QList<Track> &tracks) {
 }
 
 void PersonalController::handleMyWavePlaybackFinished() {
+  QueueService *queue = m_playbackController->queueService();
+  if (queue->sourceType() != QStringLiteral("myWave") || m_loadingMoreMyWave) return;
+
   if (!m_myWaveQueueActive) {
+    // Saved tracks have no live rotor batch. Start a fresh request only when needed.
+    if (m_loadingMyWave) {
+      m_yandexPersonal->cancelMyWave();
+      m_loadingMyWave = false;
+      emit loadingMyWaveChanged();
+    }
+    m_myWaveTrackBatches.clear();
+    m_aiWaveSkipFeedback.clear();
+    m_myWaveContinuationId.clear();
+    m_recentMyWaveTrackIds.clear();
+    m_recentMyWaveOrder.clear();
+    m_myWaveModel->setTracks(queue->tracks());
+    m_waitingForMoreMyWave = true;
+    m_loadingMoreMyWave = true;
+    emit loadingMoreMyWaveChanged();
+    emit statusChanged("Моя волна: подключение после перезапуска…");
+    m_yandexPersonal->loadMyWave();
     return;
   }
-
-  QueueService *queue = m_playbackController->queueService();
 
   if (queue->hasNext()) {
     queue->next();
@@ -309,10 +339,6 @@ void PersonalController::handleMyWavePlaybackFinished() {
     m_myWaveTrackStarted = false;
     markMyWaveTrackPlayed(nextTrack.id);
     m_playbackController->playTrack(nextTrack);
-    return;
-  }
-
-  if (m_loadingMoreMyWave) {
     return;
   }
 
