@@ -45,6 +45,22 @@ Item {
     TestCase {
         name: "CoverHold"
         when: windowShown
+        function test_ai_match_refreshes_during_same_track() {
+            const badge = findChild(bar, "nowPlayingTopBadge")
+            const unconfirmed = findChild(bar, "aiCheckUnconfirmedBadge")
+            verify(badge && unconfirmed)
+            fake.aiTopUnconfirmed = true
+            compare(unconfirmed.text, "AI: не подтверждено")
+            compare(unconfirmed.visible, true)
+            compare(badge.visible, false)
+            fake.aiTopMatched = true
+            compare(badge.visible, true)
+            compare(unconfirmed.visible, false)
+            compare(fake.currentTrackId, "123")
+            fake.aiTopMatched = false
+            fake.aiTopUnconfirmed = false
+            compare(badge.visible, false)
+        }
         function test_press_and_release_outside() {
             const cover=findChild(bar,"nowPlayingCover")
             const area=findChild(bar,"coverHoldArea")

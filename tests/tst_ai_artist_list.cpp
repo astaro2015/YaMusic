@@ -8,6 +8,71 @@
 #include <QTemporaryDir>
 #include <QCoreApplication>
 #include <QSignalSpy>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QStandardPaths>
+#include <QUuid>
+#include <cstring>
+
+namespace {
+class TopReply : public QNetworkReply {
+public:
+  TopReply(const QNetworkRequest &request, int status, QObject *parent)
+      : QNetworkReply(parent) {
+    setRequest(request);
+    setUrl(request.url());
+    setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
+    if (status == 0) setError(QNetworkReply::OperationCanceledError, QStringLiteral("transfer timed out"));
+    if (status == 503) setRawHeader("Retry-After", "5");
+    if (status == 200)
+      m_body = QStringLiteral("<title>Fixture - ИИ Музыка TOP</title><h1>Fixture</h1>").toUtf8();
+    open(QIODevice::ReadOnly);
+    QTimer::singleShot(0, this, [this] {
+      if (isFinished()) return;
+      setFinished(true);
+      emit readyRead();
+      emit finished();
+    });
+  }
+
+  void abort() override {
+    if (isFinished()) return;
+    setError(QNetworkReply::OperationCanceledError, QStringLiteral("cancelled"));
+    setFinished(true);
+    emit finished();
+  }
+
+  qint64 bytesAvailable() const override {
+    return m_body.size() - m_read + QNetworkReply::bytesAvailable();
+  }
+
+protected:
+  qint64 readData(char *data, qint64 maxLength) override {
+    const auto size = qMin(maxLength, m_body.size() - m_read);
+    if (!size) return -1;
+    std::memcpy(data, m_body.constData() + m_read, size_t(size));
+    m_read += size;
+    return size;
+  }
+
+private:
+  QByteArray m_body;
+  qint64 m_read = 0;
+};
+
+class TopNetwork : public QNetworkAccessManager {
+public:
+  QList<int> statuses;
+  int requests = 0;
+
+protected:
+  QNetworkReply *createRequest(Operation, const QNetworkRequest &request, QIODevice *) override {
+    ++requests;
+    return new TopReply(request, statuses.isEmpty() ? 404 : statuses.takeFirst(), this);
+  }
+};
+}
+
 class AiArtistListTest : public QObject {
   Q_OBJECT
 private slots:
@@ -94,6 +159,48 @@ private slots:
     QCOMPARE(AiTopCache::retryAfterSeconds("-9223372036854775808",now),qint64(5));
     QCOMPARE(AiTopCache::retryAfterSeconds("999999",now),qint64(86400));
     QCOMPARE(AiTopCache::retryAfterSeconds("Mon, 30 Nov 2026 12:02:00 GMT",now),qint64(120));
+  }
+  void topCurrentLookupRetriesAfterThrottle_data() {
+    QTest::addColumn<bool>("prefetched");
+    QTest::addColumn<int>("failure");
+    QTest::addColumn<int>("response");
+    QTest::newRow("current-recovers") << false << 503 << 200;
+    QTest::newRow("prefetch-failure-current-recovers") << true << 503 << 200;
+    QTest::newRow("timeout-current-recovers") << false << 0 << 200;
+    QTest::newRow("two-failures-stop") << false << 503 << 503;
+  }
+
+  void topCurrentLookupRetriesAfterThrottle() {
+    QFETCH(bool, prefetched);
+    QFETCH(int, failure);
+    QFETCH(int, response);
+    QTemporaryDir settings;
+    QVERIFY(settings.isValid());
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setOrganizationName(QStringLiteral("YaMusicAiTest"));
+    QCoreApplication::setApplicationName(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settings.path());
+    TopNetwork network;
+    network.statuses = {failure, response};
+    AiService service(nullptr, &network);
+    service.setTopAutoEnabled(true);
+    using Check = AiService::TopCheck;
+    const auto id = QStringLiteral("3811475");
+    const auto name = QStringLiteral("Fixture");
+    QCOMPARE(service.checkTopArtist(id, name, prefetched ? Check::Prefetch : Check::Current), prefetched);
+    QTRY_VERIFY(service.topStatus(id, name).contains(QStringLiteral("HTTP %1").arg(failure)));
+    QCOMPARE(network.requests, 1);
+    QVERIFY(!service.checkTopArtist(id, name, Check::Current));
+    QCOMPARE(network.requests, 1);
+    QTRY_VERIFY_WITH_TIMEOUT((service.checkTopArtist(id, name, Check::Current), network.requests == 2), 7500);
+    QTRY_VERIFY(!service.topStatus(id, name).contains(QStringLiteral("проверка карточки")));
+    QCOMPARE(service.topMatched(id, name), response == 200);
+    QVERIFY(service.checkTopArtist(id, name, Check::Current));
+    QCOMPARE(network.requests, 2);
+    service.clearTopCache();
+    QStandardPaths::setTestModeEnabled(false);
   }
   void manualListsAreIndependentAndPersistent() {
     QTemporaryDir dir;

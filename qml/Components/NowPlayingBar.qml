@@ -358,13 +358,14 @@ Rectangle {
                     Badge {
                         objectName: "aiCheckUnconfirmedBadge"
                         visible: root.currentTopUnconfirmed
-                        text: qsTr("AI: не определено")
+                        text: qsTr("AI: не подтверждено")
                         badgeColor: AppTheme.textMuted
                         ToolTip.visible: topUnconfirmedHover.hovered
                         ToolTip.text: root.hasController ? root.controller.aiTopStatus : ""
                         HoverHandler { id: topUnconfirmedHover }
                     }
                     Badge {
+                        objectName: "nowPlayingTopBadge"
                         visible: root.currentTopMatch
                         text: "AI?"
                         badgeColor: AppTheme.warning

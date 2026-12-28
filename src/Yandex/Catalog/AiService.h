@@ -19,7 +19,7 @@ class AiService : public QObject {
   Q_OBJECT
 
 public:
-  explicit AiService(QObject *parent = nullptr);
+  explicit AiService(QObject *parent = nullptr, QNetworkAccessManager *network = nullptr);
 
   // true, если артист есть в базе или в ручном списке.
   bool isAiArtist(const QString &artistId);
@@ -49,9 +49,10 @@ public:
   QString topStatus(const QString &id,const QString &name) const;
   bool topMatched(const QString &id,const QString &name) const;
   bool topUnconfirmed(const QString &id,const QString &name) const;
-  // False only when temporarily busy / rate limited.
+  enum class TopCheck { Current, Prefetch, Manual };
   int topRetryDelayMs() const;
-  bool checkTopArtist(const QString &id,const QString &name,bool manual=false);
+  // False keeps the artist at the current queue position until the lookup can advance.
+  bool checkTopArtist(const QString &id, const QString &name, TopCheck check);
   Q_SIGNAL void statusChanged();
 
   // Список изменился (загрузился или обновился).
@@ -77,7 +78,13 @@ private:
   QSet<QString> m_manualArtists;
   QSet<QString> m_aiTracks;
   QSet<QString> m_manualTracks;
-  struct TopResult { QString name; QString message; bool matched=false; qint64 checkedAt=0; };
+  struct TopResult {
+    QString name;
+    QString message;
+    bool matched = false;
+    qint64 checkedAt = 0;
+    qint64 retryWindowMs = 0;
+  };
   QHash<QString,TopResult> m_topResults;
   QElapsedTimer m_topLastRequest;
   QElapsedTimer m_topBackoff;

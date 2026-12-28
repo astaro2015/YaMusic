@@ -69,8 +69,7 @@ public:
   void restoreTrack(const Track &track, qint64 position);
   qint64 pendingPosition() const { return m_restoredPosition >= 0 ? m_restoredPosition : m_startPosition; }
   bool seekRestored(qint64 position);
-  void setTrackPolicy(std::function<bool(const Track &)> allowed,
-                      std::function<bool()> ready);
+  void setTrackPolicy(std::function<bool(const Track &)> allowed);
   void refreshTrackPolicy();
 
   void playFromSource(
@@ -120,7 +119,6 @@ signals:
 
 private:
   bool trackAllowed(const Track &track) const;
-  bool policyReady() const;
   bool playAllowedFrom(int start, int direction, bool wrap, bool continueRadio);
   void stopForPolicy(const QString &message);
   void setState(PlaybackState state);
@@ -204,7 +202,6 @@ private:
   CensorService *m_censorService = nullptr;
 
   std::function<bool(const Track &)> m_trackAllowed;
-  std::function<bool()> m_policyReady;
   int m_rejectedBatches = 0;
   bool m_policyStopped = false;
   bool m_shuttingDown = false;

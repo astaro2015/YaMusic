@@ -416,18 +416,12 @@ int PlaybackController::currentBitrate() const {
   return m_currentBitrate;
 }
 
-void PlaybackController::setTrackPolicy(std::function<bool(const Track &)> allowed,
-                                        std::function<bool()> ready) {
+void PlaybackController::setTrackPolicy(std::function<bool(const Track &)> allowed) {
   m_trackAllowed = std::move(allowed);
-  m_policyReady = std::move(ready);
-}
-
-bool PlaybackController::policyReady() const {
-  return !m_policyReady || m_policyReady();
 }
 
 bool PlaybackController::trackAllowed(const Track &track) const {
-  return track.isLocal() || (policyReady() && (!m_trackAllowed || m_trackAllowed(track)));
+  return track.isLocal() || !m_trackAllowed || m_trackAllowed(track);
 }
 
 void PlaybackController::stopForPolicy(const QString &message) {
@@ -438,10 +432,6 @@ void PlaybackController::stopForPolicy(const QString &message) {
 }
 
 bool PlaybackController::playAllowedFrom(int start, int direction, bool wrap, bool continueRadio) {
-  if (m_queueService->sourceType() != QStringLiteral("local") && !policyReady()) {
-    stopForPolicy(QStringLiteral("AI-фильтр: база недоступна. Обновите базу и нажмите Play."));
-    return true;
-  }
   const auto tracks = m_queueService->tracks();
   const int index = Playback::findAllowed(int(tracks.size()), start, direction, wrap,
       [this, &tracks](int i) { return !tracks.at(i).id.isEmpty() && trackAllowed(tracks.at(i)); },
@@ -470,10 +460,6 @@ void PlaybackController::refreshTrackPolicy() {
   updatePreloadWindow();
   const bool active = m_state == Playing || m_state == Loading || m_state == Paused;
   if (!active || m_currentTrack.id.isEmpty() || m_currentTrack.isLocal()) return;
-  if (!policyReady()) {
-    stopForPolicy(QStringLiteral("AI-фильтр: база ещё не загружена"));
-    return;
-  }
   if (!trackAllowed(m_currentTrack)) {
     const Track blocked = m_currentTrack;
     if (m_state == Paused) {
@@ -519,10 +505,6 @@ void PlaybackController::playTrack(const Track &track, qint64 startPosition) {
     return;
   }
 
-  if (!track.isLocal() && !policyReady()) {
-    stopForPolicy(QStringLiteral("AI-фильтр: база ещё не загружена. Обновите базу и нажмите Play."));
-    return;
-  }
   if (!trackAllowed(track)) {
     if (!m_currentTrack.id.isEmpty() && !trackAllowed(m_currentTrack)) {
       m_policyStopped = true;
@@ -786,17 +768,12 @@ void PlaybackController::pause() {
 void PlaybackController::resume() {
   if (m_state == Loading) return;
   if (m_restoredPosition >= 0) {
-    if (!m_currentTrack.isLocal() && !policyReady()) {
-      emit playbackError(QStringLiteral("AI-фильтр: база ещё не загружена. Обновите базу и нажмите Play."));
-      return;
-    }
     const Track track = m_currentTrack;
     playTrack(track, m_restoredPosition);
     return;
   }
   if (m_currentTrack.id.isEmpty()) { playQueue(); return; }
-  if ((!m_currentTrack.isLocal() && !policyReady()) || m_policyStopped ||
-      (!m_currentTrack.id.isEmpty() && !trackAllowed(m_currentTrack))) {
+  if (m_policyStopped || !trackAllowed(m_currentTrack)) {
     m_rejectedBatches = 0;
     playQueue();
     return;

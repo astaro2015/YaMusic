@@ -628,7 +628,7 @@ Item {
                 id: aiSettings
                 width: parent.width; spacing: 8
                 visible: root.settingsTab === 3
-                Text { width: parent.width; color: AppTheme.textSecondary; wrapMode: Text.Wrap; text: qsTr("Проверка ID исполнителей и треков по Slopless (если ID треков есть в JSON) и ручным спискам. Значок AI остаётся при отключённом автопропуске. Аудио не анализируется. Отсутствие совпадения не доказывает, что трек создан человеком.") }
+                Text { width: parent.width; color: AppTheme.textSecondary; wrapMode: Text.Wrap; text: qsTr("Проверка ID исполнителей и треков по Slopless (если ID треков есть в JSON) и ручным спискам. Пока Slopless загружается, воспроизведение продолжается по доступным данным. Значок AI остаётся при отключённом автопропуске. Аудио не анализируется. Отсутствие совпадения не доказывает, что трек создан человеком.") }
                 Rectangle {
                     width: parent.width
                     height: 1

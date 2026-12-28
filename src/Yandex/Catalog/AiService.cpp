@@ -29,10 +29,30 @@ namespace {
 const char *kAiListUrl =
     "https://raw.githubusercontent.com/alexeyfv/slopless/main/data/yandex_music.json";
 constexpr qint64 kCacheTtlMs = 24 * 60 * 60 * 1000;  // сутки
+constexpr qint64 kTopMissTtlMs = 60000;
+constexpr int kTopRequestSpacingMs = 5000;
+
+bool transientTopFailure(QNetworkReply *reply, int http) {
+  if (reply->property("topRedirectRejected").toBool()) return false;
+  if (http == 408 || http == 429 || http == 500 || http == 502 || http == 503 || http == 504) return true;
+  if (http && http != 200) return false;
+  switch (reply->error()) {
+  case QNetworkReply::ConnectionRefusedError:
+  case QNetworkReply::RemoteHostClosedError:
+  case QNetworkReply::HostNotFoundError:
+  case QNetworkReply::TimeoutError:
+  case QNetworkReply::OperationCanceledError:
+  case QNetworkReply::TemporaryNetworkFailureError:
+  case QNetworkReply::NetworkSessionFailedError:
+    return true;
+  default:
+    return false;
+  }
+}
 } // namespace
 
-AiService::AiService(QObject *parent)
-    : QObject(parent), m_network(new QNetworkAccessManager(this)) {
+AiService::AiService(QObject *parent, QNetworkAccessManager *network)
+    : QObject(parent), m_network(network ? network : new QNetworkAccessManager(this)) {
   // Loading preferences must not rewrite them, especially on malformed input.
   const QSettings settings;
   m_topAutoEnabled=settings.value("content/aiTopAuto",false).toBool();
@@ -85,7 +105,7 @@ void AiService::scheduleTopExpiry(){
   qint64 delay=AiTopCache::ttlMs;
   bool found=false;
   for(auto it=m_topResults.cbegin();it!=m_topResults.cend();++it){
-    const qint64 ttl=it->matched?AiTopCache::ttlMs:60000;
+    const qint64 ttl = it->matched ? AiTopCache::ttlMs : qMax(kTopMissTtlMs, it->retryWindowMs);
     if(it->checkedAt>0&&now>=it->checkedAt&&now-it->checkedAt<ttl){
       found=true;delay=qMin(delay,ttl-(now-it->checkedAt));
     }
@@ -126,23 +146,28 @@ QString AiService::topStatus(const QString &id,const QString &name) const {
   const auto it=m_topResults.constFind(id);
   if(it==m_topResults.cend()||it->name!=name)return QStringLiteral("iimuzyka.top: исполнитель ещё не проверен");
   const auto age=QDateTime::currentMSecsSinceEpoch()-it->checkedAt;
-  if(age<0||age>=(it->matched?kCacheTtlMs:60*1000))return QStringLiteral("iimuzyka.top: результат устарел — ")+it->message;
+  const qint64 ttl = it->matched ? AiTopCache::ttlMs : qMax(kTopMissTtlMs, it->retryWindowMs);
+  if(age<0||age>=ttl)return QStringLiteral("iimuzyka.top: результат устарел — ")+it->message;
   return QStringLiteral("iimuzyka.top: ID %1 — %2").arg(id,it->message);
 }
 int AiService::topRetryDelayMs() const {
   const qint64 backoff=m_topBackoff.isValid()?m_topBackoffMs-m_topBackoff.elapsed():0;
-  return int(qMax<qint64>(5000,backoff));
+  return int(qMax<qint64>(kTopRequestSpacingMs, backoff));
 }
-bool AiService::checkTopArtist(const QString &id,const QString &name,bool manual) {
+bool AiService::checkTopArtist(const QString &id, const QString &name, TopCheck check) {
+  const bool manual = check == TopCheck::Manual;
   if(!AiArtistList::validId(id)||!AiTopCache::validName(name)||(!manual&&!m_topAutoEnabled))return true;
   const auto previous=m_topResults.constFind(id);
+  bool retry = false;
   if(!manual&&previous!=m_topResults.cend()&&previous->name==name){
     const auto age=QDateTime::currentMSecsSinceEpoch()-previous->checkedAt;
-    if(age>=0&&age<(previous->matched?kCacheTtlMs:60*1000))return true;
+    retry = check == TopCheck::Current && age >= 0 && age < previous->retryWindowMs;
+    const qint64 ttl = previous->matched ? AiTopCache::ttlMs : qMax(kTopMissTtlMs, previous->retryWindowMs);
+    if (!retry && age >= 0 && age < ttl) return true;
   }
   if(!m_topPendingId.isEmpty())return false; // one request, never queue an unbounded history
   if(m_topBackoff.isValid()&&m_topBackoff.elapsed()<m_topBackoffMs)return false;
-  if(m_topLastRequest.isValid()&&m_topLastRequest.elapsed()<5000)return false;
+  if(m_topLastRequest.isValid()&&m_topLastRequest.elapsed()<kTopRequestSpacingMs)return false;
   const QUrl url(QStringLiteral("https://iimuzyka.top/")+id);
   QNetworkRequest request(url);
   request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::UserVerifiedRedirectPolicy);
@@ -166,11 +191,11 @@ bool AiService::checkTopArtist(const QString &id,const QString &name,bool manual
       reply->abort();
     }
   });
-  const auto finish=[this,reply,id,name,url,epoch](){
+  const auto finish=[this, reply, id, name, epoch, retry](){
     if(epoch!=m_topEpoch||m_topReply.data()!=reply){reply->deleteLater();return;}
     const int http=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const auto body=boundedSuccessfulBody(reply);
-    // Respect server throttling without automatic retries of failed artists.
+    // Both the retry and later artists must respect the site's Retry-After.
     if(http==429||http==503){
       const auto seconds=AiTopCache::retryAfterSeconds(reply->rawHeader("Retry-After"),QDateTime::currentDateTimeUtc());
       m_topBackoffMs=seconds*1000;m_topBackoff.start();
@@ -197,6 +222,9 @@ bool AiService::checkTopArtist(const QString &id,const QString &name,bool manual
       message=AiTopPage::description(result)+QStringLiteral(" (HTTP 200, %1 байт)").arg(body->size());
     }
     if(!matched)message.prepend(QStringLiteral("совпадение не подтверждено: "));
+    const auto retryWindow = !matched && !retry && !boundedReplyRejected(reply) &&
+                             transientTopFailure(reply, http)
+                                 ? kTopMissTtlMs + topRetryDelayMs() : 0;
     reply->deleteLater();m_topReply.clear();m_topPendingId.clear();m_topPendingName.clear();
     bool persist=matched||m_topResults.value(id).matched;
     if(m_topResults.size()>=1024&&!m_topResults.contains(id)){
@@ -205,14 +233,16 @@ bool AiService::checkTopArtist(const QString &id,const QString &name,bool manual
       persist=persist||oldest->matched;
       m_topResults.erase(oldest);
     }
-    m_topResults.insert(id,TopResult{name,message,matched,QDateTime::currentMSecsSinceEpoch()});
+    m_topResults.insert(id, TopResult{name, message, matched, QDateTime::currentMSecsSinceEpoch(), retryWindow});
     if(persist)saveTopCache();
     scheduleTopExpiry();
     emit statusChanged();
   };
   connect(reply,&QNetworkReply::finished,this,finish);
   if(reply->isFinished())finish();else emit statusChanged();
-  return true;
+  // A background preload or manual request is dispatched once. Automatic checks
+  // wait for the outcome of the current artist before advancing to the next one.
+  return check != TopCheck::Current;
 }
 
 QString AiService::status() const {
@@ -356,7 +386,9 @@ void AiService::fetchFromNetwork() {
 
     bool changed = false;
     if (!data || data->isEmpty() || !applyJson(*data, &changed)) {
-      m_error = QStringLiteral("ошибка обновления; ") + (m_loaded ? QStringLiteral("используется сохранённая база") : QStringLiteral("фильтр ожидает базу"));
+      m_error = QStringLiteral("ошибка обновления; ") +
+                (m_loaded ? QStringLiteral("используется сохранённая база")
+                          : QStringLiteral("сверка по Slopless недоступна"));
       emit statusChanged();
       return;
     }

@@ -106,6 +106,7 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
     m_playerService->setMeterMode(m_themeController->miniMeterMode());
   });
   m_aiTopTimer.setSingleShot(true);
+  m_aiTopTimer.setTimerType(Qt::PreciseTimer);
   m_aiTopTimer.setInterval(5000);
   connect(&m_aiTopTimer,&QTimer::timeout,this,[this](){
     const auto track=m_playbackController->currentTrack();
@@ -118,7 +119,8 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
     // request, retry the same index, not an obsolete track's history.
     while(m_aiTopIndex<count) {
       const auto &artist=track.artists.at(m_aiTopIndex);
-      const bool accepted=m_aiService->checkTopArtist(artist.id,artist.name,m_aiTopManual);
+      const auto check = m_aiTopManual ? AiService::TopCheck::Manual : AiService::TopCheck::Current;
+      const bool accepted = m_aiService->checkTopArtist(artist.id, artist.name, check);
       if(generation!=m_aiTopGeneration)return;
       if(!accepted) {
         m_aiTopTimer.start(m_aiService->topRetryDelayMs());emit aiStatusChanged();return;
@@ -137,7 +139,7 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
         if(key!=m_aiTopPrefetchKey){m_aiTopPrefetchKey=key;m_aiTopPrefetchIndex=0;}
         while(m_aiTopPrefetchIndex<limit){
           const auto &artist=next.artists.at(m_aiTopPrefetchIndex);
-          const bool accepted=m_aiService->checkTopArtist(artist.id,artist.name,false);
+          const bool accepted = m_aiService->checkTopArtist(artist.id, artist.name, AiService::TopCheck::Prefetch);
           if(generation!=m_aiTopGeneration)return;
           if(!accepted){m_aiTopTimer.start(m_aiService->topRetryDelayMs());emit aiStatusChanged();return;}
           ++m_aiTopPrefetchIndex;
@@ -163,9 +165,10 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
     return !self || !self->m_hideAiTracks || !self->isAiBlocked(track);
   });
 
-  m_playbackController->setTrackPolicy(
-      [this](const Track &track) { auditAiTrack(track); return !m_skipAiTracks || !isAiBlocked(track); },
-      [this]() { return !m_skipAiTracks || !m_aiSloplessEnabled || m_aiService->ready(); });
+  m_playbackController->setTrackPolicy([this](const Track &track) {
+    auditAiTrack(track);
+    return !m_skipAiTracks || !isAiBlocked(track);
+  });
   connect(m_playbackController, &PlaybackController::trackRejected, this, [this](const Track &track) {
     ++m_aiSkipped;
     auditAiTrack(track);
