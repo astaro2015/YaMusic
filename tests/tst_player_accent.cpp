@@ -1,4 +1,5 @@
 #include "../src/Core/PlayerAccentService.h"
+#include "../src/Yandex/Catalog/CoverArtUrl.h"
 #include <QBuffer>
 #include <QHostAddress>
 #include <QVariant>
@@ -21,6 +22,7 @@ class Server : public QObject {
 public:
   QTcpServer server;
   int requests = 0;
+  QByteArray requestedPath;
   QByteArray red = png(QColor(160,20,20)), green = png(QColor(20,160,20));
   Server() {
     connect(&server,&QTcpServer::newConnection,this,[this] {
@@ -32,9 +34,15 @@ public:
           s->setProperty("request",request);
           if (!request.contains("\r\n\r\n") || s->property("sent").toBool()) return;
           s->setProperty("sent",true); ++requests;
+          requestedPath = request.split(' ').value(1);
           auto body = request.startsWith("GET /red ") ? red : green;
           if (request.startsWith("GET /invalid ")) body = QByteArray("not an image");
-          s->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: image/png\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+          if (requestedPath == "/black") body = png(Qt::black);
+          if (requestedPath == "/white") body = png(Qt::white);
+          const QByteArray status = (requestedPath == "/missing" ||
+                                     (requestedPath.startsWith("/cover/") && requestedPath != "/cover/100x100"))
+                                        ? "404 Not Found" : "200 OK";
+          s->write("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Type: image/png\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
           s->disconnectFromHost();
         };
         connect(s,&QTcpSocket::readyRead,this,consume); consume();
@@ -65,6 +73,49 @@ private slots:
     service.updateForCover({}); QCOMPARE(service.accentColor(),QColor("#7C4DFF"));
     service.updateForCover(s.url("red")); QCOMPARE(service.accentColor(),QColor(160,20,20).lighter(115));
     QCOMPARE(s.requests,1);
+  }
+  void resolvesSizeInAbsoluteCoverUrl() {
+    Server s;
+    QVERIFY(s.server.listen(QHostAddress::LocalHost));
+    for (const auto &path : {QStringLiteral("cover/%%"), QStringLiteral("cover/%25%25")}) {
+      PlayerAccentService service;
+      service.updateForCover(s.url(path));
+      QTRY_COMPARE(s.requestedPath, QByteArray("/cover/100x100"));
+      QTRY_COMPARE(service.accentColor(), QColor(20, 160, 20).lighter(115));
+    }
+  }
+  void resolvesCoverUrlPreservingEscapedDelimiters() {
+    const QString size = QStringLiteral("200x200");
+    const QString url = QStringLiteral("avatars.yandex.net/get-cover/a%2Fb/%%?key=x%26y");
+    const auto expected = QByteArray("https://avatars.yandex.net/get-cover/a%2Fb/200x200?key=x%26y");
+    QCOMPARE(CoverArtUrl::resolve(url, size).toEncoded(), expected);
+    QCOMPARE(CoverArtUrl::resolve(QStringLiteral("//") + url, size).toEncoded(), expected);
+    QCOMPARE(CoverArtUrl::resolve(QStringLiteral("https://") + url, size).toEncoded(), expected);
+    QCOMPARE(CoverArtUrl::resolve(QStringLiteral("/get-cover/%%"), size).toEncoded(),
+             QByteArray("https://avatars.mds.yandex.net/get-cover/200x200"));
+    QVERIFY(CoverArtUrl::resolve(QStringLiteral("file:///cover.png"), size).isEmpty());
+  }
+  void usesNeutralColorsForMonochromeCovers() {
+    Server s;
+    QVERIFY(s.server.listen(QHostAddress::LocalHost));
+    PlayerAccentService service;
+    service.updateForCover(s.url("red"));
+    QTRY_COMPARE(service.accentColor(), QColor(160, 20, 20).lighter(115));
+    service.updateForCover(s.url("black"));
+    QTRY_COMPARE(service.accentColor(), QColor(Qt::black));
+    service.updateForCover(s.url("white"));
+    QTRY_COMPARE(service.accentColor(), QColor(Qt::white));
+  }
+  void clearsPreviousAccentOnFailure() {
+    Server s;
+    QVERIFY(s.server.listen(QHostAddress::LocalHost));
+    PlayerAccentService service;
+    for (const auto &path : {QStringLiteral("missing"), QStringLiteral("invalid")}) {
+      service.updateForCover(s.url("red"));
+      QTRY_COMPARE(service.accentColor(), QColor(160, 20, 20).lighter(115));
+      service.updateForCover(s.url(path));
+      QTRY_COMPARE(service.accentColor(), QColor("#7C4DFF"));
+    }
   }
   void coalescesAndRejectsLateColor() {
     Server s; QVERIFY(s.server.listen(QHostAddress::LocalHost));

@@ -231,6 +231,20 @@ QtObject {
     readonly property color accentOn:
         "white"
 
+    function playerGlyphColor(accent: color): color {
+        function linear(channel) {
+            return channel <= 0.04045 ? channel / 12.92
+                                     : Math.pow((channel + 0.055) / 1.055, 2.4)
+        }
+        const luminance = 0.2126 * linear(accent.r) + 0.7152 * linear(accent.g) + 0.0722 * linear(accent.b)
+        return luminance > 0.179 ? "black" : "white"
+    }
+
+    function playerProgressColor(accent: color, darkTrack: bool): color {
+        const lightness = darkTrack ? Math.max(0.65, accent.hslLightness)
+                                    : Math.min(0.40, accent.hslLightness)
+        return Qt.hsla(accent.hslHue, accent.hslSaturation, lightness, 1)
+    }
 
     // ============================================================
     // Глубина и тени

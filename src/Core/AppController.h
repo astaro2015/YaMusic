@@ -14,6 +14,7 @@
 #include "AlbumController.h"
 #include "ArtistController.h"
 #include "AudioQualityController.h"
+#include "CoverCacheController.h"
 #include "CrashReporter.h"
 #include "GenreController.h"
 #include "LibraryController.h"
@@ -106,6 +107,7 @@ class AppController : public QObject {
   Q_PROPERTY(AccentController *accentController READ accentController CONSTANT)
   Q_PROPERTY(UpdateController *updateController READ updateController CONSTANT)
   Q_PROPERTY(CrashReporter *crashReporter READ crashReporter CONSTANT)
+  Q_PROPERTY(CoverCacheController *coverCacheController READ coverCacheController CONSTANT)
   Q_PROPERTY(PreloadController *preloadController READ preloadController CONSTANT)
   Q_PROPERTY(PlaybackSettingsController *playbackSettingsController READ playbackSettingsController
                  CONSTANT)
@@ -347,6 +349,7 @@ public:
   AccentController *accentController() const;
   UpdateController *updateController() const;
   CrashReporter *crashReporter() const;
+  CoverCacheController *coverCacheController() const { return m_coverCacheController; }
   PreloadController *preloadController() const;
   PlaybackSettingsController *playbackSettingsController() const;
   AudioQualityController *audioQualityController() const;
@@ -609,6 +612,7 @@ private:
   UpdateController *m_updateController = nullptr;
   // Отчёты о падениях: перехват ставится в main.cpp, здесь — только окно.
   CrashReporter *m_crashReporter = nullptr;
+  CoverCacheController *m_coverCacheController = nullptr;
   PreloadController *m_preloadController = nullptr;
   PlaybackSettingsController *m_playbackSettingsController = nullptr;
   DownloadService *m_downloadService = nullptr;

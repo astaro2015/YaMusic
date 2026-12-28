@@ -716,7 +716,7 @@ Rectangle {
                         anchors.centerIn: parent
 
                         glyph: root.loading ? "note" : (root.playing ? "pause" : "play")
-                        color: AppTheme.accentOn
+                        color: AppTheme.playerGlyphColor(root.playerAccent)
                         size: root.playing ? 22 : 21
                     }
 
@@ -869,10 +869,7 @@ Rectangle {
                         ? Math.max(0, Math.min(1, root.controller.position / root.controller.duration))
                         : 0
                     // Keep the cover hue while making the played portion readable.
-                    readonly property color progressColor: Qt.hsla(
-                        root.playerAccent.hslHue, root.playerAccent.hslSaturation,
-                        AppTheme.dark ? Math.max(0.65, root.playerAccent.hslLightness)
-                                      : Math.min(0.40, root.playerAccent.hslLightness), 1)
+                    readonly property color progressColor: AppTheme.playerProgressColor(root.playerAccent, AppTheme.dark)
 
                     Rectangle {
                         anchors.verticalCenter: parent.verticalCenter

@@ -1,6 +1,7 @@
 #include "../Core/PortablePaths.h"
 #include "../Core/ProcessReadLimits.h"
 #include "DownloadService.h"
+#include "../Yandex/Catalog/CoverArtUrl.h"
 #include "../Yandex/Catalog/TrackService.h"
 #include "../Yandex/Catalog/StreamQuality.h"
 #include <QCoreApplication>
@@ -47,13 +48,6 @@ QNetworkRequest requestFor(const QUrl &url) {
   req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
   req.setTransferTimeout(30000);
   return req;
-}
-QUrl coverUrl(QString uri) {
-  uri = QUrl::fromPercentEncoding(uri.toUtf8()).trimmed();
-  if (uri.isEmpty()) return {};
-  uri.replace("%%", "1000x1000");
-  if (!uri.contains("://")) uri.prepend("https://");
-  return QUrl(uri);
 }
 bool httpsUrl(const QUrl &url) { return url.isValid() && url.scheme() == "https" && !url.host().isEmpty() && url.userInfo().isEmpty(); }
 QString codecName(const QString &codec) {
@@ -252,7 +246,7 @@ void DownloadService::inspectInput() {
   });
 }
 void DownloadService::downloadCover() {
-  const auto url = coverUrl(m_job.track.coverUri);
+  const auto url = CoverArtUrl::resolve(m_job.track.coverUri, QStringLiteral("1000x1000"));
   if (!m_job.cover || !httpsUrl(url)) { remux(); return; }
   auto *reply = boundedReply(m_network->get(requestFor(url)),16LL*1024*1024,60000); m_reply = reply;
   connect(reply, &QNetworkReply::downloadProgress, this, [this, reply](qint64 received, qint64) { if (m_reply == reply && received > 16*1024*1024) reply->abort(); });

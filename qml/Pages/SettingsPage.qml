@@ -39,6 +39,8 @@ Item {
     readonly property bool preloadEnabled:
         root.preloadController !== null && root.preloadController.enabled
 
+    readonly property var coverCache: root.controller?.coverCacheController ?? null
+
     readonly property string cacheUsage:
         root.preloadController !== null
             ? root.preloadController.usedMb.toFixed(0) + " МБ из " +
@@ -1055,6 +1057,32 @@ Item {
                             root.preloadController.clearCache()
                         }
                     }
+                }
+
+                Text {
+                    width: parent.width
+                    visible: !!root.coverCache
+                    color: AppTheme.textSecondary
+                    wrapMode: Text.Wrap
+                    text: !root.coverCache ? "" : root.coverCache.busy ? qsTr("Проверяем кэш обложек…")
+                          : qsTr("Кэш обложек: %1 из %2 МБ").arg(root.coverCache.usedMb.toFixed(1)).arg(root.coverCache.limitMb)
+                }
+                ModernButton {
+                    objectName: "clearCoverCache"
+                    width: parent.width
+                    text: qsTr("Очистить кэш обложек")
+                    glyph: "delete"
+                    visible: !!root.coverCache
+                    enabled: visible && !root.coverCache.busy && root.coverCache.usedMb > 0
+                    destructive: true
+                    onClicked: root.coverCache.clear()
+                }
+                Text {
+                    width: parent.width
+                    visible: !!root.coverCache && root.coverCache.removalFailed
+                    color: AppTheme.textSecondary
+                    wrapMode: Text.Wrap
+                    text: qsTr("Часть обложек не удалось удалить.")
                 }
 
             }

@@ -1,6 +1,7 @@
 #include "../BoundedReply.h"
 #include "CoverImageProvider.h"
-#include <QCryptographicHash>
+#include "CoverArtUrl.h"
+#include "../../Core/CoverDiskCache.h"
 #include <QImageReader>
 #include <QBuffer>
 #include <QCache>
@@ -16,7 +17,6 @@
 #include <QNetworkRequest>
 #include <QPainter>
 #include <QPainterPath>
-#include <QStandardPaths>
 #include <QUrl>
 
 namespace {
@@ -36,7 +36,7 @@ QImage readBoundedCover(QIODevice *device) {
   return reader.read();
 }
 
-// Кэш обложек: память (QHash) + диск (CacheLocation).
+// Кэш обложек в памяти, общий для обычного вида и круговой этикетки.
 // Храним СЫРОЕ изображение по ключу URL — до круговой
 // обрезки, поэтому одна запись обслуживает и обычные,
 // и круглые запросы одного и того же арта.
@@ -53,8 +53,11 @@ public:
   // Возвращает null-QImage при промахе.
   QImage find(const QString &url) {
     QMutexLocker locker(&m_mutex);
-    if (const auto *image = m_memory.object(url)) return *image;
-    const QString path = filePathFor(url);
+    const QString path = m_disk->artworkPath(url);
+    if (const auto *image = m_memory.object(url)) {
+      m_disk->markUsed(path);
+      return *image;
+    }
     QFile file(path);
 
     if (!file.open(QIODevice::ReadOnly)) {
@@ -63,6 +66,7 @@ public:
     if (file.size() > 16 * 1024 * 1024) return {};
     const auto image = readBoundedCover(&file);
     if (image.isNull()) return {};
+    m_disk->markUsed(path);
     remember(url, image);
     return image;
   }
@@ -73,13 +77,13 @@ public:
     }
     QMutexLocker locker(&m_mutex);
     remember(url, image);
-    const QString path = filePathFor(url);
-    QDir().mkpath(QFileInfo(path).absolutePath());
+    const QString path = m_disk->artworkPath(url);
+    if (path.isEmpty() || !QDir().mkpath(QFileInfo(path).absolutePath())) return;
 
     // Записываем побайтово, чтобы не тянуть PNG-энкодер
     // на каждый кадр; читается через image.loadFromData.
     QSaveFile file(path);
-    if (file.open(QIODevice::WriteOnly) && image.save(&file, "PNG")) file.commit();
+    if (file.open(QIODevice::WriteOnly) && image.save(&file, "PNG")) m_disk->commit(file);
   }
 
 private:
@@ -88,19 +92,9 @@ private:
     if (bytes > 0 && bytes <= m_memory.maxCost())
       m_memory.insert(url, new QImage(image), bytes);
   }
-  QString filePathFor(const QString &url) const {
-    const QByteArray hash = QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha1);
-    return QDir(m_cacheDir).filePath(QString::fromLatin1(hash.toHex()) + ".png");
-  }
-
-  CoverCache() {
-    m_cacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/covers";
-    QDir().mkpath(m_cacheDir);
-  }
-
   QMutex m_mutex;
   QCache<QString, QImage> m_memory{32 * 1024 * 1024};
-  QString m_cacheDir;
+  const std::shared_ptr<CoverDiskCache> m_disk = CoverDiskCache::applicationCache();
 };
 
 } // namespace
@@ -261,7 +255,7 @@ QQuickImageResponse *CoverImageProvider::requestImageResponse(const QString &id,
                                                               const QSize &requestedSize) {
   const bool circular = isCircularRequest(id);
   const QString cleanId = stripRequestPrefix(id);
-  const QString url = createUrl(cleanId);
+  const QString url = CoverArtUrl::resolve(cleanId, QStringLiteral("200x200")).toString(QUrl::FullyEncoded);
   return new CoverImageResponse(url, requestedSize, circular);
 }
 
@@ -276,27 +270,4 @@ QString CoverImageProvider::stripRequestPrefix(QString id) const {
     id.remove(0, prefix.size());
   }
   return id;
-}
-
-QString CoverImageProvider::createUrl(QString uri) const {
-  if (uri.isEmpty()) {
-    return {};
-  }
-  // QML может передать avatars.yandex.net/.../%%
-  // в виде avatars.yandex.net/.../%25%25 —
-  // сначала раскодируем процентное экранирование.
-  QString normalized = QUrl::fromPercentEncoding(uri.toUtf8());
-  normalized = normalized.trimmed();
-
-  // Яндекс Музыка использует %% как плейсхолдер размера картинки.
-  normalized.replace("%%", "200x200");
-
-  // Также обрабатываем закодированную форму на случай,
-  // если сюда пришло значение без декодирования выше.
-  normalized.replace("%25%25", "200x200");
-
-  if (normalized.startsWith("http://") || normalized.startsWith("https://")) {
-    return normalized;
-  }
-  return QStringLiteral("https://") + normalized;
 }

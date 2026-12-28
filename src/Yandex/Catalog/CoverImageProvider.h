@@ -44,8 +44,6 @@ public:
   QQuickImageResponse *requestImageResponse(const QString &id, const QSize &requestedSize) override;
 
 private:
-  QString createUrl(QString uri) const;
-
   bool isCircularRequest(const QString &id) const;
 
   QString stripRequestPrefix(QString id) const;

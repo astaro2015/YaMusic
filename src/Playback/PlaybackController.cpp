@@ -1,12 +1,14 @@
 #include "PlaybackController.h"
 
 #include "../Core/AudioQualityController.h"
+#include "../Core/CoverDiskCache.h"
 #include "../Yandex/BoundedReply.h"
 #include "../MediaControls/MediaControlsFactory.h"
 #include "../Player/PlayerService.h"
 #include "../Player/StreamProxy.h"
 #include "../Player/TrackCache.h"
 #include "../Yandex/Catalog/CensorService.h"
+#include "../Yandex/Catalog/CoverArtUrl.h"
 #include "../Yandex/Catalog/TrackService.h"
 #include "../Yandex/Catalog/LosslessDiagnostics.h"
 #include "Preloader.h"
@@ -17,7 +19,6 @@
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
-#include <QCryptographicHash>
 #include <QImageReader>
 #include <QImage>
 #include <QBuffer>
@@ -25,7 +26,6 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
-#include <QStandardPaths>
 #include <QUrl>
 #include <QUuid>
 #include <QSoundEffect>
@@ -64,11 +64,6 @@ ByteBudget &systemCoverBudget() {
 constexpr std::size_t coverJobReservation = 160ULL*1024*1024;
 }
 
-static QString coverCacheDir() {
-  return QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
-         QStringLiteral("/covers");
-}
-
 // Шаг проверки перехода: полсекунды достаточно, чтобы не промахнуться
 // мимо начала затухания, и незаметно по нагрузке.
 static constexpr int kCrossfadeCheckMs = 500;
@@ -102,13 +97,6 @@ static QNetworkRequest makeStreamRequest(const QString &streamUrl) {
   return request;
 }
 
-static QString coverFilePath(const Track &track) {
-  // Hash both ID and URI. Remote identifiers never become path components.
-  const auto key = track.id.toUtf8() + '\0' + track.coverUri.toUtf8();
-  return coverCacheDir() + QLatin1Char('/') + QString::fromLatin1(
-      QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex()) + QStringLiteral(".jpg");
-}
-
 PlaybackController::PlaybackController(
     TrackService *trackService,
     PlayerService *playerService,
@@ -129,6 +117,9 @@ PlaybackController::PlaybackController(
   Q_ASSERT(m_queueService != nullptr);
   Q_ASSERT(m_qualityController != nullptr);
 
+  connect(this, &PlaybackController::currentTrackChanged, this, [this] {
+    CoverDiskCache::applicationCache()->protectCurrent(m_currentTrack.id, m_currentTrack.coverUri);
+  });
   setupSystemMediaControls();
 
   // Кэш и предзагрузка: треки после играющего качаются заранее, чтобы
@@ -1498,23 +1489,6 @@ void PlaybackController::handlePlaybackFinished() {
       sourceTitle);
 }
 
-static QString normalizeCoverUri(
-    const QString &uri) {
-  if (uri.isEmpty())
-    return {};
-
-  QString result = uri;
-
-  result.replace(
-      QStringLiteral("%%"),
-      QStringLiteral("1000x1000"));
-
-  if (!result.contains(QStringLiteral("://")))
-    result.prepend(QStringLiteral("https://"));
-
-  return result;
-}
-
 static SystemMediaControls::Metadata
 makeMediaMetadata(const Track &track) {
   SystemMediaControls::Metadata metadata;
@@ -1534,15 +1508,15 @@ makeMediaMetadata(const Track &track) {
   metadata.durationMs = track.durationMs;
   metadata.trackId = track.id;
 
-  const QString cached =
-      coverFilePath(track);
+  const auto coverCache = CoverDiskCache::applicationCache();
+  const QString cached = coverCache->mediaPath(track.id, track.coverUri);
 
-  if (QFile::exists(cached)) {
+  if (coverCache->markUsed(cached)) {
     metadata.coverUrl =
         QUrl::fromLocalFile(cached).toString();
   } else {
-    metadata.coverUrl =
-        normalizeCoverUri(track.coverUri);
+    metadata.coverUrl = CoverArtUrl::resolve(track.coverUri, QStringLiteral("1000x1000"))
+                            .toString(QUrl::FullyEncoded);
   }
 
   return metadata;
@@ -1708,9 +1682,10 @@ void PlaybackController::fetchCurrentCover() {
   }
   const Track track = m_currentTrack;
   if (track.id.isEmpty() || track.isLocal() || track.coverUri.isEmpty()) return;
-  const QString cached = coverFilePath(track);
-  if (QFileInfo(cached).isFile()) return;
-  const QUrl url(normalizeCoverUri(track.coverUri));
+  const auto coverCache = CoverDiskCache::applicationCache();
+  const QString cached = coverCache->mediaPath(track.id, track.coverUri);
+  if (cached.isEmpty() || coverCache->markUsed(cached)) return;
+  const QUrl url = CoverArtUrl::resolve(track.coverUri, QStringLiteral("1000x1000"));
   if (!url.isValid() || url.scheme() != QStringLiteral("https")) return;
   constexpr qsizetype maxBytes = 4 * 1024 * 1024;
   constexpr qint64 maxPixels = 16LL * 1024 * 1024;
@@ -1720,7 +1695,7 @@ void PlaybackController::fetchCurrentCover() {
   request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
   auto *reply = boundedReply(m_coverNetwork->get(request), maxBytes, 20000);
   m_coverReply = reply;
-  connect(reply, &QNetworkReply::finished, this, [this, reply, generation, cached]() {
+  connect(reply, &QNetworkReply::finished, this, [this, reply, generation, coverCache, cached]() {
     reply->deleteLater();
     if (m_shuttingDown || m_coverReply != reply || generation != m_coverGeneration) return;
     m_coverReply.clear();
@@ -1734,7 +1709,7 @@ void PlaybackController::fetchCurrentCover() {
     m_coverWork = job;
     // Capture no QObject or mutable controller fields. The lease stays live
     // until the worker and its payload are destroyed, even after cancellation.
-    QThreadPool::globalInstance()->start([job, lease=std::move(lease), bytes=std::move(bytes), cached]() mutable {
+    QThreadPool::globalInstance()->start([job, lease=std::move(lease), bytes=std::move(bytes), coverCache, cached]() mutable {
       const auto run = [&]() -> bool {
         if (job->cancelled.load(std::memory_order_acquire)) return false;
         QBuffer buffer(&bytes); buffer.open(QIODevice::ReadOnly);
@@ -1753,7 +1728,7 @@ void PlaybackController::fetchCurrentCover() {
         QSaveFile file(cached);
         if (!file.open(QIODevice::WriteOnly) || !image.save(&file, "JPEG", 90) ||
             job->cancelled.load(std::memory_order_acquire)) return false;
-        return file.commit(); // same immutable ID/URI key, even if cancellation races commit
+        return coverCache->commit(file); // same immutable ID/URI key, even if cancellation races commit
       };
       try { job->published = run(); } catch (...) { job->published = false; }
       job->ready.store(true, std::memory_order_release);

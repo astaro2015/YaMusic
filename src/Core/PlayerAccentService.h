@@ -38,8 +38,6 @@ private:
   QTimer m_decodeTimer;
   quint64 m_generation = 0;
 
-  QString createUrl(QString uri) const;
-
 private:
   QNetworkAccessManager *m_networkManager = nullptr;
 

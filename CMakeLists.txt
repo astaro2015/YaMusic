@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
         YaMusic
-        VERSION 1.0.35
+        VERSION 1.0.37
         LANGUAGES CXX
 )
 message(STATUS "YaMusic source version: ${PROJECT_VERSION}")
@@ -156,6 +156,8 @@ set(
         src/Core/ArtistController.cpp
         src/Core/AccentController.cpp
         src/Core/CrashReporter.cpp
+        src/Core/CoverCacheController.cpp
+        src/Core/CoverDiskCache.cpp
         src/Core/GenreController.cpp
         src/Core/StationsController.cpp
         src/Core/LibraryController.cpp
@@ -1110,6 +1112,11 @@ qt_add_executable(tst_player_accent tests/tst_player_accent.cpp src/Core/PlayerA
 set_target_properties(tst_player_accent PROPERTIES MACOSX_BUNDLE FALSE WIN32_EXECUTABLE FALSE)
 target_link_libraries(tst_player_accent PRIVATE Qt6::Core Qt6::Gui Qt6::Network Qt6::Test)
 add_test(NAME player_accent COMMAND tst_player_accent)
+
+qt_add_executable(tst_cover_disk_cache tests/tst_cover_disk_cache.cpp src/Core/CoverDiskCache.cpp)
+set_target_properties(tst_cover_disk_cache PROPERTIES MACOSX_BUNDLE FALSE WIN32_EXECUTABLE FALSE)
+target_link_libraries(tst_cover_disk_cache PRIVATE Qt6::Core Qt6::Test)
+add_test(NAME cover_disk_cache COMMAND tst_cover_disk_cache)
 set_tests_properties(player_accent PROPERTIES TIMEOUT 60)
 
 # Fix 19: source audio metadata, independent of Qt.

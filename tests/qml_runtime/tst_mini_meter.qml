@@ -45,11 +45,30 @@ Item {
         when: windowShown
         function cleanup() {
             mini.hidePlayer(); fake.themeController.miniTheme = 0; fake.themeController.miniMeterMode = 0; fake.playing = true; fake.exposedForTest = true
+            fake.accentController.playerAccent = "transparent"
             fake.area = Qt.rect(0,0,1200,800); mini.updateWorkArea()
             fake.currentTrackTitle = "Тестовая композиция"
             fake.currentTrackArtists = [{id:"",name:"Тестовый исполнитель"}]
             fake.mixEstimate = false
             fake.aiTopMatched = true; fake.aiFlag = false; fake.playbackSettingsController.bitPerfectCandidate = true
+        }
+        function test_transport_follows_player_color_in_all_themes() {
+            mini.showPlayer()
+            const button = findChild(mini.contentItem, "miniTransportButton3")
+            const fill = findChild(mini.contentItem, "miniProgressFill")
+            verify(fill)
+            for (const theme of [0, 1, 2, 3, 4, 5, 6]) {
+                fake.themeController.miniTheme = theme
+                fake.accentController.playerAccent = "#142a51"
+                compare(button.children[0].color, fake.accentController.playerAccent)
+                compare(button.children[1].color, Qt.color("white"))
+                const firstFill = String(fill.color)
+                fake.accentController.playerAccent = "#ffc956"
+                compare(button.children[0].color, fake.accentController.playerAccent)
+                compare(button.children[1].color, Qt.color("black"))
+                verify(firstFill !== String(fill.color),
+                       "Progress stayed " + fill.color + " in theme " + theme)
+            }
         }
         function test_vinyl_crops_disc_and_keeps_original_label_size() {
             for (const theme of [0,1,2]) {

@@ -97,7 +97,7 @@ Window {
         root.controller.accentController.playerAccent.valid
 
     readonly property color playerAccent:
-        root.miniTheme === 0 && root.hasPlayerAccent
+        root.hasPlayerAccent
             ? root.controller.accentController.playerAccent
             : root.miniAccent
 
@@ -780,7 +780,7 @@ Window {
                 Icon {
                     anchors.centerIn: parent
                     glyph: root.playing ? "pause" : "play"
-                    color: root.miniOnAccent
+                    color: AppTheme.playerGlyphColor(root.playerAccent)
                     size: 16
                 }
 
@@ -870,6 +870,7 @@ Window {
             color: root.miniSurface
 
             Rectangle {
+                objectName: "miniProgressFill"
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
 
@@ -884,7 +885,8 @@ Window {
                 height: parent.height
                 radius: parent.radius
 
-                color: root.playerAccent
+                color: AppTheme.playerProgressColor(root.playerAccent,
+                    root.miniTheme === 0 ? AppTheme.dark : root.miniTheme !== 1)
             }
 
             MouseArea {

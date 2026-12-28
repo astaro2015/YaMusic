@@ -1,4 +1,5 @@
 #include "MediaControlsMacOS.h"
+#include "../Yandex/Catalog/CoverArtUrl.h"
 
 #if __has_feature(objc_arc)
 #error This file must be compiled with Automatic Reference Counting (ARC) disabled.
@@ -331,26 +332,13 @@ void MediaControlsMacOS::updateNowPlayingInfo()
 
 QString MediaControlsMacOS::fullCoverUrl(const QString &coverUri)
 {
-    if (coverUri.isEmpty())
-        return {};
-
     /*
      * Local file path — pass through unchanged.
      */
     if (coverUri.startsWith(QStringLiteral("file://")))
         return coverUri;
 
-    QString url = coverUri;
-    url.replace(QStringLiteral("%%"), QStringLiteral("200x200"));
-    url.replace(QStringLiteral("%25%25"), QStringLiteral("200x200"));
-
-    if (url.startsWith(QStringLiteral("http://")) ||
-        url.startsWith(QStringLiteral("https://")))
-    {
-        return url;
-    }
-
-    return QStringLiteral("https://") + url;
+    return CoverArtUrl::resolve(coverUri, QStringLiteral("200x200")).toString(QUrl::FullyEncoded);
 }
 
 void MediaControlsMacOS::startArtworkFetch(const QString &coverUri)

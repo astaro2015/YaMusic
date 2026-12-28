@@ -1,4 +1,5 @@
 #include "PlayerAccentService.h"
+#include "../Yandex/Catalog/CoverArtUrl.h"
 #include <QImage>
 #include <QImageReader>
 #include <QBuffer>
@@ -15,9 +16,27 @@
 
 namespace {
 constexpr qsizetype maxBytes = 2 * 1024 * 1024;
+const QColor defaultAccent("#7C4DFF");
 // Separate budget for payload and estimated image working set, not a RSS limit.
 ByteBudget &accentDecodeBudget() { static ByteBudget budget(160ULL * 1024 * 1024); return budget; }
 constexpr std::size_t decodeReservation = 160ULL * 1024 * 1024;
+
+struct ColorAverage {
+  int red = 0, green = 0, blue = 0, weight = 0;
+
+  void add(const QColor &pixel) {
+    const int alpha = pixel.alpha();
+    red += pixel.red() * alpha;
+    green += pixel.green() * alpha;
+    blue += pixel.blue() * alpha;
+    weight += alpha;
+  }
+
+  QColor color() const {
+    if (!weight) return {};
+    return QColor(red / weight, green / weight, blue / weight).lighter(115);
+  }
+};
 }
 struct PlayerAccentService::DecodeWork {
   quint64 generation = 0;
@@ -29,7 +48,7 @@ struct PlayerAccentService::DecodeWork {
 
 PlayerAccentService::PlayerAccentService(QObject *parent)
     : QObject(parent), m_networkManager(new QNetworkAccessManager(this)),
-      m_accentColor(QColor("#7C4DFF")) {
+      m_accentColor(defaultAccent) {
   m_decodeTimer.setInterval(25);
   connect(&m_decodeTimer, &QTimer::timeout, this, &PlayerAccentService::finishDecode);
 }
@@ -60,7 +79,7 @@ void PlayerAccentService::updateForCover(const QString &coverUri) {
   ++m_generation;
   ReplySlot::cancel(m_coverReply);
   if (m_decode) m_decode->cancelled.store(true, std::memory_order_release);
-  if (uri.isEmpty()) { applyColor(QColor("#7C4DFF")); return; }
+  if (uri.isEmpty()) { applyColor(defaultAccent); return; }
   if (const auto *cached = m_cache.object(uri)) { applyColor(*cached); return; }
   // Coalesce to the latest URI. Keep a cancelled worker's slot until it exits.
   if (!m_decode) startCoverRequest();
@@ -72,15 +91,9 @@ void PlayerAccentService::startCoverRequest() {
   const auto generation = m_generation;
   if (const auto *cached = m_cache.object(uri)) { applyColor(*cached); return; }
 
-  const QString urlString = createUrl(uri);
-
-  if (urlString.isEmpty()) {
-    return;
-  }
-
-  const QUrl url(urlString);
-
-  if (!url.isValid()) {
+  const QUrl url = CoverArtUrl::resolve(uri, QStringLiteral("100x100"));
+  if (url.isEmpty()) {
+    applyColor(defaultAccent);
     return;
   }
 
@@ -92,6 +105,7 @@ void PlayerAccentService::startCoverRequest() {
   QNetworkReply *reply = m_networkManager->get(request);
 
   if (reply == nullptr) {
+    applyColor(defaultAccent);
     return;
   }
 
@@ -101,12 +115,19 @@ void PlayerAccentService::startCoverRequest() {
     m_coverReply.clear();
     auto data = boundedSuccessfulBody(reply);
     reply->deleteLater();
-    if (!data || data->isEmpty() || generation != m_generation || m_decode) return;
+    if (generation != m_generation || m_decode) return;
+    if (!data || data->isEmpty()) {
+      applyColor(defaultAccent);
+      return;
+    }
     // The reply's reservation expires on deletion. Retain the compressed bytes
     // and a conservative decoded-image working-set reservation independently.
     auto payloadLease = wholeReplyBudget().acquire(static_cast<std::size_t>(data->size()));
     auto imageLease = accentDecodeBudget().acquire(decodeReservation);
-    if (!payloadLease || !imageLease) return;
+    if (!payloadLease || !imageLease) {
+      applyColor(defaultAccent);
+      return;
+    }
     auto job = std::make_shared<DecodeWork>();
     job->generation = generation;
     job->uri = uri;
@@ -134,12 +155,14 @@ void PlayerAccentService::finishDecode() {
   m_decodeTimer.stop();
   m_decode.reset();
   const bool current = job->generation == m_generation && job->uri == m_currentCoverUri;
-  if (current && !job->cancelled.load(std::memory_order_acquire) && job->color.isValid()) {
+  if (!current) {
+    startCoverRequest();
+  } else if (job->color.isValid()) {
     m_cache.insert(job->uri, new QColor(job->color));
     applyColor(job->color);
-    return;
+  } else {
+    applyColor(defaultAccent);
   }
-  if (!current) startCoverRequest();
 }
 
 QColor PlayerAccentService::calculateDominantColor(const QByteArray &data) {
@@ -158,67 +181,23 @@ QColor PlayerAccentService::calculateDominantColor(const QByteArray &data) {
   if (image.isNull()) return {};
 
   image = image.scaled(32, 32, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-  image = image.convertToFormat(QImage::Format_RGB32);
-  quint64 red = 0;
-  quint64 green = 0;
-  quint64 blue = 0;
-  quint64 count = 0;
+  image = image.convertToFormat(QImage::Format_ARGB32);
+  ColorAverage colors;
+  ColorAverage extremes;
 
   for (int y = 0; y < image.height(); ++y) {
     for (int x = 0; x < image.width(); ++x) {
       const QColor pixel = image.pixelColor(x, y);
-      if (!pixel.isValid()) continue;
+      if (pixel.alpha() == 0) continue;
       const int maxChannel = std::max({pixel.red(), pixel.green(), pixel.blue()});
       const int minChannel = std::min({pixel.red(), pixel.green(), pixel.blue()});
-      if (maxChannel < 20) continue;
-      if (minChannel > 238) continue;
-      red += static_cast<quint64>(pixel.red());
-      green += static_cast<quint64>(pixel.green());
-      blue += static_cast<quint64>(pixel.blue());
-      ++count;
+      if (maxChannel < 20 || minChannel > 238) {
+        extremes.add(pixel);
+      } else {
+        colors.add(pixel);
+      }
     }
   }
 
-  if (count == 0) {
-    return {};
-  }
-
-  QColor result(static_cast<int>(red / count), static_cast<int>(green / count),
-                static_cast<int>(blue / count));
-
-  if (!result.isValid()) {
-    return {};
-  }
-
-  result = result.lighter(115);
-  return result;
-}
-
-QString PlayerAccentService::createUrl(QString uri) const {
-  uri = uri.trimmed();
-
-  if (uri.isEmpty()) {
-    return {};
-  }
-
-  if (uri.startsWith("https://", Qt::CaseInsensitive) ||
-      uri.startsWith("http://", Qt::CaseInsensitive)) {
-    return uri;
-  }
-
-  if (uri.startsWith("//")) {
-    return QStringLiteral("https:%1").arg(uri);
-  }
-
-  // В coverUri у Яндекса размер кодируется как %% — подставляем конкретный.
-
-  uri.replace("%%", "100x100");
-
-  // Основные хосты картинок Яндекса
-
-  if (uri.startsWith("avatars.yandex.net/", Qt::CaseInsensitive) ||
-      uri.startsWith("avatars.mds.yandex.net/", Qt::CaseInsensitive)) {
-    return QStringLiteral("https://%1").arg(uri);
-  }
-  return QStringLiteral("https://avatars.mds.yandex.net/%1").arg(uri);
+  return colors.weight ? colors.color() : extremes.color();
 }

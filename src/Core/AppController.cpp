@@ -93,6 +93,7 @@ AppController::AppController(YandexAuth *auth, AccountService *accountService, Q
       m_downloadService(new DownloadService(m_trackService, this)),
       m_updateController(new UpdateController(this)),
       m_crashReporter(new CrashReporter(this)),
+      m_coverCacheController(new CoverCacheController(this)),
       m_preloadController(new PreloadController(m_playbackController->trackCache(),
                                                 m_playbackController->preloader(), this)),
       m_playbackSettingsController(new PlaybackSettingsController(m_playerService, this)),

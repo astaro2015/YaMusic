@@ -199,7 +199,7 @@ Item {
                 anchors.centerIn: parent
 
                 glyph: "chevronDown"
-                color: AppTheme.accentOn
+                color: AppTheme.playerGlyphColor(root.playerAccent)
                 size: 24
                 strokeWidth: 2
             }
@@ -467,7 +467,7 @@ Item {
                         height: 4
                         radius: 2
 
-                        color: root.playerAccent
+                        color: AppTheme.playerProgressColor(root.playerAccent, AppTheme.dark)
                     }
                 }
 
@@ -626,7 +626,7 @@ Item {
                             anchors.centerIn: parent
 
                             glyph: root.playing ? "pause" : "play"
-                            color: AppTheme.accentOn
+                            color: AppTheme.playerGlyphColor(root.playerAccent)
                             size: 24
                         }
 
